@@ -1,0 +1,67 @@
+# Agent Sandbox Kit
+
+*English: [README.md](README.md)。兩份內容不一致時以英文版為準。*
+
+這是一份 guideline 加上幾個小工具，用來在 Mac 上執行 AI coding agent（Claude Code、Codex，之後會支援 Ollama），目標有兩個：
+
+1. agent 碰不到你的私人資料。
+2. agent 不能造成無法挽回的損害，無論是在 Mac 上或在 GitHub 上。
+
+這個 kit 靠的是能力邊界（capability boundary），而不是對 agent 下的指示。agent 在用完即丟的 Docker Sandboxes microVM 中執行，網路預設全部封鎖、只開一份簡短的允許清單，並使用一個只限單一 repo、有效期一小時的 GitHub token。即使 agent 無視它收到的所有規則，也越不過這些邊界。
+
+## 它不是什麼
+
+這個 kit 只認得一種單位：Mac 上、origin 在 GitHub 的一個 git repo。它不知道你的專案、你的 branch、你如何規劃工作，也不知道你如何審查。排程或協調 agent 的工具可以建在它之上；kit 本身不需要這些工具。
+
+它也不是保證。請見下方「現況」。
+
+## 四個指令
+
+所有指令都經由 `agentctl` launcher 執行。
+
+| Command | What it does |
+|---|---|
+| `agentctl setup` | 每台 Mac 只做一次。鎖定 Docker Sandboxes：關閉 SSH agent 轉送、關閉共用 skill、套用全部封鎖的網路 preset，以及基本允許清單。 |
+| `agentctl run [claude\|codex\|ollama]` | 在 repo 內執行。為它啟動一個全新的 sandbox，執行 agent，執行結束時移除 sandbox。可互動使用，也可用 `--prompt` 無人值守執行。 |
+| `agentctl check [HARNESS]` | 啟動一個全新的 sandbox，從裡面執行邊界檢查，然後移除它。 |
+| `agentctl doctor` | 檢查這台 Mac 的衛生狀況：repo 位置、Full Disk Access、備份、是否已安裝 Docker Sandboxes、host 上的 agent CLI。 |
+
+`agentctl run` 會拒絕以下情況：origin 不是單純的 GitHub URL、URL 內含認證資訊，以及 git config 設有 `http.*extraheader` 的 repo。Ollama 只對單一 sandbox 開放，而且只用於 `agentctl run ollama`。
+
+另有兩個給管理員用：`agentctl rulesets [OWNER/REPO]` 套用建議的 GitHub ruleset，`agentctl version` 顯示已安裝的版本。
+
+常用的 `run` 選項：`--read-only`（不能 push 的 token）、`--build-network`（同時允許套件 registry）、`--settings FILE`（Claude Code 的 deny rule）、`--label NAME`、`--prompt TEXT`。
+
+## 安裝
+
+在本 repo 的 clone 內執行：
+
+```bash
+./install.sh
+```
+
+這會依 commit SHA 把一個版本以唯讀方式安裝到 `~/.local/share/agent-sandbox-kit/versions/`，並把 `agentctl` launcher 放進 `~/.local/bin`。在終端機中，它會先顯示版本與包含該版本的 branch，並在安裝前詢問（`AGENT_SANDBOX_YES=1` 可略過詢問）。接著，每台 Mac 只需執行一次：
+
+```bash
+agentctl setup
+```
+
+在這之前，你還需要 Docker Sandboxes 和你自己的 agent GitHub App。[docs/setup-zh-TW.md](docs/setup-zh-TW.md) 依序列出每個步驟。
+
+## 接下來讀什麼
+
+| Document | Read it to |
+|---|---|
+| [docs/guideline-zh-TW.md](docs/guideline-zh-TW.md) | 了解設計：原則、信任區、每項控制能擋什麼、已知限制。 |
+| [docs/setup-zh-TW.md](docs/setup-zh-TW.md) | 一步一步設定一台 Mac。 |
+| [docs/checklist-zh-TW.md](docs/checklist-zh-TW.md) | 自己嘗試突破邊界，並記錄結果。 |
+| [docs/suggestions/agents-md-zh-TW.md](docs/suggestions/agents-md-zh-TW.md) | 把規則複製到你自己專案的 `AGENTS.md`。 |
+| [docs/suggestions/github-zh-TW.md](docs/suggestions/github-zh-TW.md) | 設定 agent GitHub App 的權限與 repo 的 ruleset。 |
+
+## 現況
+
+這裡的一切都沒有在真正的 Docker Sandboxes、GitHub 或 Mac 上執行過。`sbx` 指令依據 2026 年 11 月閱讀的文件撰寫。在你自己的機器上執行過 [docs/checklist-zh-TW.md](docs/checklist-zh-TW.md) 之前，請把每一項控制都視為未經證實。guideline 列出了尚未驗證的項目，以及 kit 做不到的事。
+
+## 語言
+
+每份文件都有英文原文，旁邊有一份繁體中文版本，檔名為 `name-zh-TW.md`。兩者不一致時，以英文版為準。
