@@ -231,9 +231,11 @@ Then an interactive run. It opens a shell in a new sandbox made for Claude Code 
 agentctl run
 ```
 
-Expect a few lines that name the sandbox, the command that starts the agent (`claude`), and the command that opens another terminal into the same sandbox (`sbx exec -it ag-... bash`), and then a shell prompt inside it. Look around, run the project's tests, start the agent when you are ready. The agent can still ask you questions in its own session as it always does. When you leave the shell, the sandbox is removed, with everything in it that was not pushed, and any other terminal still in it is closed. Every run is a new sandbox from a fresh clone of the repository; nothing carries over.
+Expect a few lines that name the sandbox, the command that starts the agent (`claude`), and the command that opens another terminal into the same sandbox (`sbx exec -it ag-... -- bash -l`), and then a shell prompt inside it. Look around, run the project's tests, start the agent when you are ready. The agent can still ask you questions in its own session as it always does. When you leave the shell, the sandbox is removed, with everything in it that was not pushed, and any other terminal still in it is closed. Every run is a new sandbox from a fresh clone of the repository; nothing carries over.
 
 To go straight into the agent instead of a shell, add `--agent`.
+
+In the shell, what the repository's files and tests print goes straight to your Mac's terminal, escape sequences included. A terminal that lets programs write to the clipboard (OSC 52) or change its title lets the repository do that too: turn clipboard writing off in the terminal's settings.
 
 Options, all optional and in any order after the harness:
 

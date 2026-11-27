@@ -231,9 +231,11 @@ cd ~/dev/REPO && agentctl check
 agentctl run
 ```
 
-預期會看到幾行說明：sandbox 的名稱、啟動 agent 的指令（`claude`），以及從另一個終端機接進同一個 sandbox 的指令（`sbx exec -it ag-... bash`），然後是 sandbox 裡的 shell 提示字元。你可以先看看環境、跑專案的測試，準備好再啟動 agent。agent 照常可以在它自己的 session 裡問你問題。離開 shell 時，sandbox 會被移除，裡面沒有 push 的東西都會一起消失，其他還接在裡面的終端機也會被關掉。每次執行都是從 repo 的全新 clone 建立的新 sandbox；沒有任何東西會延續。
+預期會看到幾行說明：sandbox 的名稱、啟動 agent 的指令（`claude`），以及從另一個終端機接進同一個 sandbox 的指令（`sbx exec -it ag-... -- bash -l`），然後是 sandbox 裡的 shell 提示字元。你可以先看看環境、跑專案的測試，準備好再啟動 agent。agent 照常可以在它自己的 session 裡問你問題。離開 shell 時，sandbox 會被移除，裡面沒有 push 的東西都會一起消失，其他還接在裡面的終端機也會被關掉。每次執行都是從 repo 的全新 clone 建立的新 sandbox；沒有任何東西會延續。
 
 若要直接進入 agent 而不是 shell，加上 `--agent`。
+
+在 shell 裡，repo 的檔案和測試印出的內容會直接送到你 Mac 的終端機，包括跳脫序列。如果終端機允許程式寫入剪貼簿（OSC 52）或修改視窗標題，等於也允許 repo 這麼做：請在終端機設定中關掉寫入剪貼簿。
 
 選項全部是選用的，可在 harness 之後以任意順序給出：
 

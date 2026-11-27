@@ -91,9 +91,9 @@ class SbxTests(unittest.TestCase):
         self.assertNotIn("run", self.verbs(calls))  # the agent is not started for you
         shell = [c for c in calls if c.startswith("exec -it")]
         self.assertEqual(len(shell), 1)
-        self.assertTrue(shell[0].endswith("-- bash -l"))
+        self.assertIn("exec bash -l", shell[0])
         self.assertIn("codex", run.stdout)            # how to start the agent
-        self.assertIn("sbx exec -it", run.stdout)     # how to get a second terminal in
+        self.assertIn("-- bash -l", run.stdout)       # how to get a second terminal in, as the run does it
         self.assertEqual(self.verbs(calls)[-1], "rm")
 
     def test_with_agent_the_run_starts_the_agent_interactively_and_still_removes_it(self):

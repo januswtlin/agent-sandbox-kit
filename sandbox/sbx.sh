@@ -238,6 +238,11 @@ create() {  # create NAME HARNESS SCOPE NETWORK SETTINGS_FILE RECORD
   echo "sandbox $1: token=$3 network=$4"
 }
 
+conflict() {
+  echo "--agent and --prompt cannot be combined, and each is given once" >&2
+  usage_run
+}
+
 usage_run() {
   sed -n '6,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
   exit 1
@@ -294,6 +299,9 @@ start() {
   trap cleanup EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
+  # A closed terminal window: bash 3.2 (macOS) may not run the EXIT trap on an
+  # untrapped SIGHUP.
+  trap 'exit 129' HUP
   rc=0
   AGENT_PROJECT_DIR="$project" bash "${BASH_SOURCE[0]}" _create "$name" "$1" "$2" "$3" "$4" "$record" > "$log" 2>&1 || rc=$?
   if [ "$rc" -ne 0 ]; then
@@ -342,23 +350,28 @@ That removes ALL your existing sbx network rules and starts from deny-all."
         --build-network) network="build" ;;
         --settings) settings="${2:?--settings needs a file}"; shift ;;
         --label) label="${2:?--label needs a name}"; shift ;;
-        --prompt) prompt="${2?--prompt needs text}"; [ "$mode" = shell ] || usage_run; mode="prompt"; shift ;;
-        --agent) [ "$mode" = shell ] || usage_run; mode="agent" ;;
+        --prompt) prompt="${2?--prompt needs text}"; [ "$mode" = shell ] || conflict; mode="prompt"; shift ;;
+        --agent) [ "$mode" = shell ] || conflict; mode="agent" ;;
         -h|--help) usage_run ;;
         *) echo "unknown option: $1" >&2; usage_run ;;
       esac
       shift
     done
     start "$harness" "$scope" "$network" "$settings" "$label"
-    case "$harness" in claude) agent_cmd="claude" ;; codex) agent_cmd="codex" ;; ollama) agent_cmd="codex --oss" ;; esac
+    case "$harness" in
+      claude) agent_cmd="claude" ;;
+      codex) agent_cmd="codex" ;;
+      ollama) agent_cmd="codex --oss --model ${OLLAMA_MODEL:-devstral}" ;;
+    esac
     if [ "$mode" = shell ]; then
       echo "Sandbox $name is ready, for $full."
       echo "  Start the agent here:        $agent_cmd"
-      echo "  Another terminal into it:    sbx exec -it $name bash"
+      echo "  Another terminal into it:    sbx exec -it $name -- bash -l"
       echo "It is removed when you leave this shell, with everything in it that was not"
       echo "pushed, and any other terminal still in it is closed."
       status=0
-      sbx exec -it "$name" -- bash -l || status=$?
+      # shellcheck disable=SC2016  # expanded inside the sandbox
+      sbx exec -it "$name" -- sh -c 'if command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh -l; fi' || status=$?
       exit "$status"
     fi
     if [ "$mode" = agent ]; then
