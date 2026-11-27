@@ -225,24 +225,27 @@ It creates a fresh sandbox, copies the kit's tools in, runs `agentctl doctor --i
 
 `agentctl check codex` does the same for Codex, and `agentctl check ollama` for Ollama. The check uses the `read` token.
 
-Then an interactive run. The harness defaults to Claude Code:
+Then an interactive run. It opens a shell in a new sandbox made for Claude Code (the default harness):
 
 ```bash
 agentctl run
 ```
 
-Expect a line `sandbox ag-... is ready; it is removed when you leave it.` and then the harness. When you leave, the sandbox is removed. Every run is a new sandbox from a fresh clone of the repository; nothing carries over.
+Expect a few lines that name the sandbox, the command that starts the agent (`claude`), and the command that opens another terminal into the same sandbox (`sbx exec -it ag-... bash`), and then a shell prompt inside it. Look around, run the project's tests, start the agent when you are ready. The agent can still ask you questions in its own session as it always does. When you leave the shell, the sandbox is removed, with everything in it that was not pushed, and any other terminal still in it is closed. Every run is a new sandbox from a fresh clone of the repository; nothing carries over.
+
+To go straight into the agent instead of a shell, add `--agent`.
 
 Options, all optional and in any order after the harness:
 
 | Option | Effect |
 |---|---|
-| `claude`, `codex`, `ollama` | The harness. Default `claude` |
+| `claude`, `codex`, `ollama` | The agent the sandbox is made for (its login and, for Claude Code, its deny rules). Default `claude` |
+| `--agent` | Start the agent interactively instead of a shell |
 | `--read-only` | The `read` token: cannot push, can review pull requests |
 | `--build-network` | Also allow the package registries in `sandbox/allowlist-build.txt` |
 | `--settings FILE` | Use this Claude Code settings file instead of `sandbox/claude-settings.json` |
 | `--label NAME` | A name for the run (a-z, 0-9, `-`; at most 20 characters), part of the sandbox's name |
-| `--prompt TEXT` | Run unattended: the harness gets the prompt and the sandbox is removed when it ends |
+| `--prompt TEXT` | Run unattended: the agent gets the prompt and the sandbox is removed when it ends. Not with `--agent` |
 
 An unattended run:
 

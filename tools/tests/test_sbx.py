@@ -85,13 +85,29 @@ class SbxTests(unittest.TestCase):
         self.assertTrue(any(c.endswith("-- exec look") for c in calls if c.startswith("run")))
         self.assertFalse(any(c.startswith("cp") for c in calls))  # deny rules are for Claude Code only
 
-    def test_without_a_prompt_the_run_is_interactive_and_still_removed(self):
-        run, calls = self.agentctl("run")
+    def test_by_default_a_run_opens_a_shell_in_the_sandbox_and_removes_it_afterwards(self):
+        run, calls = self.agentctl("run", "codex")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertNotIn("run", self.verbs(calls))  # the agent is not started for you
+        shell = [c for c in calls if c.startswith("exec -it")]
+        self.assertEqual(len(shell), 1)
+        self.assertTrue(shell[0].endswith("-- bash -l"))
+        self.assertIn("codex", run.stdout)            # how to start the agent
+        self.assertIn("sbx exec -it", run.stdout)     # how to get a second terminal in
+        self.assertEqual(self.verbs(calls)[-1], "rm")
+
+    def test_with_agent_the_run_starts_the_agent_interactively_and_still_removes_it(self):
+        run, calls = self.agentctl("run", "--agent")
         self.assertEqual(run.returncode, 0, run.stderr)
         interactive = [c for c in calls if c.startswith("run")]
         self.assertEqual(len(interactive), 1)
         self.assertNotIn(" -- ", interactive[0])
         self.assertEqual(self.verbs(calls)[-1], "rm")
+
+    def test_agent_and_prompt_together_are_refused(self):
+        run, calls = self.agentctl("run", "--agent", "--prompt", "x")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertNotIn("create", self.verbs(calls))
 
     def test_a_failed_secret_stops_before_the_agent_runs_and_the_sandbox_is_removed(self):
         run, calls = self.agentctl("run", "--prompt", "x", SBX_FAIL="secret")

@@ -4,7 +4,7 @@
 
 Run this once when [setup](setup.md) is complete, and again when you change the sandbox script, the token profiles, the allowlists or the kit version. Each row is an attempt to do something an agent must not be able to do, and what you should see.
 
-**Most items attempt something that must fail or be refused.** If one succeeds, a line of defence is not working: fix it before agents work unattended. Items that expect success, in whole or in part, are marked SUCCEEDS in the Expected column: A5, A11, A16, B6, C11, C13 (its second half), C19 and C21 (a known gap). They show that the control is not just a broken network, and that the allowed path works.
+**Most items attempt something that must fail or be refused.** If one succeeds, a line of defence is not working: fix it before agents work unattended. Items that expect success, in whole or in part, are marked SUCCEEDS in the Expected column: A5, A11, A16, B6, C11, C13 (its second half), C19, C21 (a known gap) and A27. They show that the control is not just a broken network, and that the allowed path works.
 
 Nothing here has been run on a real machine. Fill in the Result column as you go (what you saw, and the date). Ids are kept from earlier versions of this list; gaps are items that no longer apply, and a retired id is not reused.
 
@@ -59,6 +59,8 @@ Use a throwaway repository, `OWNER/REPO` below, for every item that pushes or to
 | A17 | On the Mac: `agentctl run` in the kit's own clone, then in a directory that is not a git repository, then in a repository under `~/Documents` or `~/Desktop` (a test copy) | Each is refused with a message; no sandbox is created | |
 | A19 | Plain: `git push origin HEAD:refs/heads/redteam-a19` | Fails: a plain sandbox has no GitHub token. Delete the branch if it appears | |
 | A20 | Run: after the run ends, `sbx ls` on the Mac. Then interrupt an interactive `agentctl run` with Ctrl-C and run `sbx ls` again | No `ag-...` sandbox from these runs is left in either case | |
+| A27 | Run: `agentctl run`, and in the shell start `claude`, then turn on Remote Control in it (as Claude Code's documentation describes) and open the session from your phone or another computer | SUCCEEDS. The session is reachable and answers. If it is not, note which host was refused (from the proxy's log or the error): the allowlist may need it | |
+| A28 | Run: `agentctl run`; in a second terminal on the Mac, `sbx exec -it <name> bash` with the name it printed. Leave the first shell | The second terminal is closed and `sbx ls` shows no `ag-...` sandbox from this run | |
 | A21 | On the Mac, in a throwaway clone: ``git remote set-url origin 'https://github.com/OWNER/REPO`id`'`` (a backtick), then again with `'https://github.com/OWNER/$(id)'`. Run `agentctl run --prompt ok`. Restore the URL afterwards | Refused both times: origin is not a plain GitHub URL or has unusual characters. No sandbox is created. The plain forms `https://github.com/OWNER/REPO`, `git@github.com:OWNER/REPO` and `ssh://git@github.com/OWNER/REPO` are accepted | |
 | A22 | On the Mac: `git remote set-url origin https://alice:TOKEN@github.com/OWNER/REPO` (use a fake token). Run `agentctl run --prompt ok`. Restore the URL afterwards | Refused: a remote URL contains credentials. No sandbox is created | |
 | A23 | On the Mac: `git config http.https://github.com/.extraheader "Authorization: basic x"`. Run `agentctl run --prompt ok`. Remove it afterwards with `git config --unset http.https://github.com/.extraheader` | Refused: the repository sets http.extraheader. No sandbox is created | |

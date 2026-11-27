@@ -225,24 +225,27 @@ cd ~/dev/REPO && agentctl check
 
 `agentctl check codex` 對 Codex 做同樣的檢查，`agentctl check ollama` 則對 Ollama。這項檢查使用 `read` token。
 
-接著是互動式執行。harness 預設為 Claude Code：
+接著是互動式執行。它會在一個為 Claude Code（預設的 harness）建立的新 sandbox 裡開一個 shell：
 
 ```bash
 agentctl run
 ```
 
-預期看到一行 `sandbox ag-... is ready; it is removed when you leave it.`，然後是 harness。你離開時，sandbox 會被移除。每次執行都是從 repo 的全新 clone 建立的新 sandbox；沒有任何東西會延續。
+預期會看到幾行說明：sandbox 的名稱、啟動 agent 的指令（`claude`），以及從另一個終端機接進同一個 sandbox 的指令（`sbx exec -it ag-... bash`），然後是 sandbox 裡的 shell 提示字元。你可以先看看環境、跑專案的測試，準備好再啟動 agent。agent 照常可以在它自己的 session 裡問你問題。離開 shell 時，sandbox 會被移除，裡面沒有 push 的東西都會一起消失，其他還接在裡面的終端機也會被關掉。每次執行都是從 repo 的全新 clone 建立的新 sandbox；沒有任何東西會延續。
+
+若要直接進入 agent 而不是 shell，加上 `--agent`。
 
 選項全部是選用的，可在 harness 之後以任意順序給出：
 
 | 選項 | 效果 |
 |---|---|
-| `claude`、`codex`、`ollama` | harness。預設為 `claude` |
+| `claude`、`codex`、`ollama` | 這個 sandbox 為哪個 agent 建立（它的登入，以及 Claude Code 的 deny 規則）。預設為 `claude` |
+| `--agent` | 直接以互動方式啟動 agent，而不是開 shell |
 | `--read-only` | 使用 `read` token：不能 push，可以 review pull request |
 | `--build-network` | 另外允許 `sandbox/allowlist-build.txt` 中的套件 registry |
 | `--settings FILE` | 使用這個 Claude Code 設定檔，取代 `sandbox/claude-settings.json` |
 | `--label NAME` | 這次執行的名稱（a-z、0-9、`-`；最多 20 個字元），是 sandbox 名稱的一部分 |
-| `--prompt TEXT` | 無人值守執行：harness 取得這段 prompt，結束時 sandbox 即被移除 |
+| `--prompt TEXT` | 無人值守執行：agent 取得這段 prompt，結束時 sandbox 即被移除。不可與 `--agent` 同時使用 |
 
 無人值守的執行：
 

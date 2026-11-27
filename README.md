@@ -22,7 +22,7 @@ All commands go through the `agentctl` launcher.
 | Command | What it does |
 |---|---|
 | `agentctl setup` | Once per Mac. Locks Docker Sandboxes down: SSH agent forwarding off, shared skills off, a deny-all network preset, the base allowlist. |
-| `agentctl run [claude\|codex\|ollama]` | Run from inside a repository. Starts a fresh sandbox for it, runs the agent, removes the sandbox when the run ends. Interactive, or unattended with `--prompt`. |
+| `agentctl run [claude\|codex\|ollama]` | Run from inside a repository. Starts a fresh sandbox for it and opens a shell in it; you start the agent there. `--agent` goes straight into the agent, `--prompt TEXT` runs it unattended. The sandbox is removed when the run ends. |
 | `agentctl check [HARNESS]` | Starts a fresh sandbox, runs the boundary checks from inside it, removes it. |
 | `agentctl doctor` | Checks this Mac's hygiene: repository location, Full Disk Access, backup, Docker Sandboxes installed, agent CLIs on the host. |
 
@@ -30,7 +30,7 @@ All commands go through the `agentctl` launcher.
 
 `agentctl clean` removes sandboxes that runs of the current repository left behind (killed, or the Mac restarted), when none is active. Two more are for admins: `agentctl rulesets [OWNER/REPO]` applies the suggested GitHub rulesets, and `agentctl version` prints the installed version.
 
-Useful `run` options: `--read-only` (a token that cannot push), `--build-network` (also allow package registries), `--settings FILE` (Claude Code deny rules), `--label NAME`, `--prompt TEXT`.
+Useful `run` options: `--agent` (start the agent instead of a shell), `--read-only` (a token that cannot push), `--build-network` (also allow package registries), `--settings FILE` (Claude Code deny rules), `--label NAME`, `--prompt TEXT`.
 
 ## Install
 

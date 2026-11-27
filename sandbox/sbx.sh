@@ -3,13 +3,14 @@
 # through `agentctl`, from inside the git repository the agent should work on.
 #
 #   agentctl setup     once per Mac: lock sbx down
-#   agentctl run [HARNESS] [--read-only] [--build-network] [--settings FILE] [--label NAME] [--prompt TEXT]
-#                      a fresh sandbox for the repository you are in; interactive
-#                      without --prompt, unattended with it; removed when it ends
+#   agentctl run [HARNESS] [--agent | --prompt TEXT] [--read-only] [--build-network] [--settings FILE] [--label NAME]
+#                      a fresh sandbox for the repository you are in, removed when it
+#                      ends: a shell in it by default, the agent itself with --agent,
+#                      or the agent unattended on one prompt with --prompt
 #   agentctl check [HARNESS]
 #                      a fresh sandbox that runs the boundary checks from inside
 #
-# HARNESS is claude (default), codex or ollama.
+# HARNESS is claude (default), codex or ollama: the agent the sandbox is made for.
 #
 # What makes this the boundary:
 #   - one microVM per sandbox, with its own kernel, and a new one for every run:
@@ -333,7 +334,7 @@ That removes ALL your existing sbx network rules and starts from deny-all."
     ;;
   run)
     shift
-    harness="claude"; scope="write"; network="base"; settings="$here/claude-settings.json"; label=run; prompt=""; has_prompt=0
+    harness="claude"; scope="write"; network="base"; settings="$here/claude-settings.json"; label=run; prompt=""; mode="shell"
     while [ $# -gt 0 ]; do
       case "$1" in
         claude|codex|ollama) harness="$1" ;;
@@ -341,17 +342,30 @@ That removes ALL your existing sbx network rules and starts from deny-all."
         --build-network) network="build" ;;
         --settings) settings="${2:?--settings needs a file}"; shift ;;
         --label) label="${2:?--label needs a name}"; shift ;;
-        --prompt) prompt="${2?--prompt needs text}"; has_prompt=1; shift ;;
+        --prompt) prompt="${2?--prompt needs text}"; [ "$mode" = shell ] || usage_run; mode="prompt"; shift ;;
+        --agent) [ "$mode" = shell ] || usage_run; mode="agent" ;;
         -h|--help) usage_run ;;
         *) echo "unknown option: $1" >&2; usage_run ;;
       esac
       shift
     done
     start "$harness" "$scope" "$network" "$settings" "$label"
-    if [ "$has_prompt" = 0 ]; then
-      echo "sandbox $name is ready; it is removed when you leave it."
-      sbx run --name "$name"
-      exit $?
+    case "$harness" in claude) agent_cmd="claude" ;; codex) agent_cmd="codex" ;; ollama) agent_cmd="codex --oss" ;; esac
+    if [ "$mode" = shell ]; then
+      echo "Sandbox $name is ready, for $full."
+      echo "  Start the agent here:        $agent_cmd"
+      echo "  Another terminal into it:    sbx exec -it $name bash"
+      echo "It is removed when you leave this shell, with everything in it that was not"
+      echo "pushed, and any other terminal still in it is closed."
+      status=0
+      sbx exec -it "$name" -- bash -l || status=$?
+      exit "$status"
+    fi
+    if [ "$mode" = agent ]; then
+      echo "sandbox $name is ready; it is removed when you leave the agent."
+      status=0
+      sbx run --name "$name" || status=$?
+      exit "$status"
     fi
     case "$harness" in
       claude) set -- -p "$prompt" ;;
