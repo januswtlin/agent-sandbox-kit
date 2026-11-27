@@ -20,6 +20,17 @@ ref="${1:-HEAD}"
 sha="$(git -C "$src" rev-parse --verify --quiet "$ref^{commit}")" || { echo "not a commit in $src: $ref" >&2; exit 1; }
 dest="$data/versions/$sha"
 
+# Say what is about to run on this Mac with your permissions, and ask, when a
+# person is there to answer: a clone may have some other branch checked out.
+where="$(git -C "$src" describe --tags --always "$sha" 2>/dev/null || echo "$sha")"
+branches="$(git -C "$src" branch -a --contains "$sha" --format='%(refname:short)' 2>/dev/null | tr '\n' ' ')"
+echo "kit $sha ($where), on: ${branches:-no branch}"
+if [ -t 0 ] && [ "${AGENT_SANDBOX_YES:-0}" != "1" ]; then
+  printf 'Install it? [y/N] '
+  read -r answer
+  case "$answer" in y|Y|yes) ;; *) echo "not installed"; exit 1 ;; esac
+fi
+
 if [ -f "$dest/tools/run.py" ]; then
   echo "kit $sha is already installed in $dest"
 else
@@ -27,7 +38,12 @@ else
   tmp="$(mktemp -d "$data/versions/.tmp.XXXXXX")"
   git -C "$src" archive "$sha" | tar -x -C "$tmp"
   printf '%s\n' "$sha" > "$tmp/.kit-version"
-  mv "$tmp" "$dest"
+  # rename(2), not mv: if another install of the same version got there first, mv
+  # would put this copy inside it. Then that one stays and this one is dropped.
+  if ! python3 -I -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$tmp" "$dest" 2>/dev/null; then
+    rm -rf "$tmp"
+    [ -f "$dest/tools/run.py" ] || { echo "could not install into $dest" >&2; exit 1; }
+  fi
   # Read-only, so nothing run later edits it by accident.
   # To remove a version: chmod -R u+w "$dest" && rm -rf "$dest"
   chmod -R a-w "$dest"

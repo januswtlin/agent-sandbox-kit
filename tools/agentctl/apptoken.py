@@ -20,6 +20,8 @@ Configuration, from the environment:
 from __future__ import annotations
 
 import base64
+import calendar
+import hashlib
 import json
 import os
 import re
@@ -32,9 +34,11 @@ API = "https://api.github.com"
 CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "agentctl"
 
 
-def cache_path(profile: str) -> Path:
-    """One cache file per permission profile, so a read token is never handed out as a write one."""
-    return CACHE_DIR / f"app-token-{profile}.json"
+def cache_path(repo: str, app_id: str, permissions: dict[str, str] | None) -> Path:
+    """One cache file per repository, App and exact permission set: a token is never handed
+    out for another repository or with permissions that have since been narrowed."""
+    key = json.dumps([repo, str(app_id), sorted((permissions or {}).items())])
+    return CACHE_DIR / f"app-token-{hashlib.sha256(key.encode()).hexdigest()[:24]}.json"
 
 
 def request_body(repo: str, permissions: dict[str, str] | None) -> dict:
@@ -60,10 +64,26 @@ def make_jwt(app_id: str, key_path: str | Path, now: float | None = None) -> str
     return f"{header}.{payload}.{_b64(signature)}"
 
 
+# GitHub's own rules for names, and nothing else: the result ends up in API URLs and
+# in files the host reads, so anything outside them is refused rather than escaped.
+OWNER = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})"
+NAME = r"[A-Za-z0-9._-]{1,100}"
+REPO_RE = re.compile(rf"^{OWNER}/{NAME}$")
+REMOTE_RE = re.compile(rf"^(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)({OWNER})/({NAME}?)(?:\.git)?/?$")
+
+
+def valid_repo(repo: str) -> bool:
+    return bool(REPO_RE.match(repo or "")) and repo.split("/", 1)[1] not in (".", "..")
+
+
 def repo_from_remote(url: str) -> str | None:
-    """owner/name from an HTTPS or SSH GitHub remote URL."""
-    m = re.search(r"github\.com[:/]+([^/]+)/([^/]+?)(?:\.git)?/?$", url.strip())
-    return f"{m.group(1)}/{m.group(2)}" if m else None
+    """owner/name from a plain HTTPS or SSH GitHub remote URL. Anything else, a URL with
+    credentials, another host or an unusual character included, gives None."""
+    m = REMOTE_RE.match(url.strip())
+    if not m:
+        return None
+    repo = f"{m.group(1)}/{m.group(2)}"
+    return repo if valid_repo(repo) else None
 
 
 def _call(method: str, url: str, bearer: str, body: dict | None = None) -> dict:
@@ -72,11 +92,6 @@ def _call(method: str, url: str, bearer: str, body: dict | None = None) -> dict:
         "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "agentctl"})
     with urllib.request.urlopen(request, timeout=30) as response:
         return json.loads(response.read())
-
-
-def app_slug(app_id: str, key_path: str | Path) -> str:
-    """The App's slug; its comments are authored by "<slug>[bot]"."""
-    return _call("GET", f"{API}/app", make_jwt(app_id, key_path))["slug"]
 
 
 def _fresh(cached: dict, repo: str, app_id: str, now: float, margin: float = 300) -> bool:
@@ -91,8 +106,10 @@ def installation_token(app_id: str, key_path: str | Path, repo: str, now: float 
     `permissions` narrows the token below what the App itself holds; `profile`
     names that set and keeps its cache apart from the others.
     """
+    if not valid_repo(repo):
+        raise ValueError(f"not a repository name: {repo!r}")
     now = now if now is not None else time.time()
-    CACHE = cache_path(profile)
+    CACHE = cache_path(repo, app_id, permissions)
     try:
         cached = json.loads(CACHE.read_text(encoding="utf-8"))
         if _fresh(cached, repo, app_id, now):
@@ -103,10 +120,13 @@ def installation_token(app_id: str, key_path: str | Path, repo: str, now: float 
     installation = _call("GET", f"{API}/repos/{repo}/installation", jwt)
     granted = _call("POST", f"{API}/app/installations/{installation['id']}/access_tokens", jwt,
                     request_body(repo, permissions))
-    expires = time.mktime(time.strptime(granted["expires_at"], "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
+    expires = calendar.timegm(time.strptime(granted["expires_at"], "%Y-%m-%dT%H:%M:%SZ"))
     CACHE.parent.mkdir(parents=True, exist_ok=True)
     CACHE.touch(mode=0o600, exist_ok=True)
     os.chmod(CACHE, 0o600)
-    CACHE.write_text(json.dumps({"repo": repo, "app_id": str(app_id), "token": granted["token"], "expires": expires}),
-                     encoding="utf-8")
+    tmp = CACHE.with_suffix(f".{os.getpid()}.tmp")
+    tmp.touch(mode=0o600)
+    tmp.write_text(json.dumps({"repo": repo, "app_id": str(app_id), "token": granted["token"], "expires": expires}),
+                   encoding="utf-8")
+    os.replace(tmp, CACHE)
     return granted["token"]

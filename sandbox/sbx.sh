@@ -52,6 +52,13 @@ need_sbx() { command -v sbx >/dev/null || die "sbx not found. Install Docker San
 # The kit's own tooling, isolated from the current directory and from PYTHONPATH.
 agentctl() { python3 -I "$kit/tools/run.py" "$@"; }
 
+# git run on the host, in a repository an agent may have touched: its configuration
+# must not be able to start a program (core.fsmonitor), and nothing may run hooks.
+hgit() { git -c core.fsmonitor=false -c core.untrackedCache=false -c core.hooksPath=/dev/null "$@"; }
+
+# A short hash, without git (hash-object reads the repository's configuration).
+short_hash() { python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:6])' "$1"; }
+
 valid_harness() { case "$1" in claude|codex|ollama) ;; *) die "unknown harness: $1 (claude, codex or ollama)" ;; esac; }
 valid_label() { [[ "$1" =~ ^[a-z0-9][a-z0-9-]{0,19}$ ]] || die "not a label (a-z, 0-9, -; at most 20): $1"; }
 valid_name() { [ "${#1}" -le 63 ] || die "sandbox name too long (${#1} > 63 characters): $1"; }
@@ -60,42 +67,57 @@ valid_name() { [ "${#1}" -le 63 ] || die "sandbox name too long (${#1} > 63 char
 # directory is in.
 repository() {
   local dir="${AGENT_PROJECT_DIR:-}"
-  [ -n "$dir" ] || dir="$(git rev-parse --show-toplevel 2>/dev/null)" \
+  [ -n "$dir" ] || dir="$(hgit rev-parse --show-toplevel 2>/dev/null)" \
     || die "not inside a git repository. Run this from the repository the agent should work on."
-  project="$(cd "$dir" && git rev-parse --show-toplevel 2>/dev/null)" || die "not a git repository: $dir"
+  project="$(cd "$dir" && hgit rev-parse --show-toplevel 2>/dev/null)" || die "not a git repository: $dir"
   [ "$project" != "$kit" ] || die "This is the kit itself. Run it from the repository the agent should work on."
   case "$project" in
     "$HOME/Documents"*|"$HOME/Desktop"*|"$HOME/Library"*)
       die "Refusing: $project is inside a folder that may be synced or private. Move the repository to ~/dev." ;;
   esac
-  # owner-name of the origin remote: two repositories never share a helper.
-  origin="$(git -C "$project" config --get remote.origin.url)" || die "$project has no origin remote."
-  full="$(agentctl repo-name "$origin")" || die "origin is not a GitHub repository: $origin"
-  slug="$(printf '%s' "$full" | tr '/' '-' | tr -c 'A-Za-z0-9._-' '-' | sed 's/-*$//')"
-  # Sandbox names are limited to 63 characters, so they carry a short tag instead of
-  # the full owner-name: its first 8 characters and 6 of a hash of owner/name.
-  tag="$(printf '%s' "$slug" | tr '[:upper:]' '[:lower:]' | cut -c1-8 | sed 's/[^a-z0-9]*$//')-$(printf '%s' "$full" | tr '[:upper:]' '[:lower:]' | git hash-object --stdin | cut -c1-6)"
-  helper="$state/helpers/$slug/github-token"   # followed by -write or -read
-  log_dir="$state/logs/$slug"
+  # owner/name of the origin remote. repo-name accepts only a plain GitHub URL and
+  # GitHub's own characters for names, so what follows may be used in paths; it is
+  # still never put into script text (see install_helper).
+  origin="$(hgit -C "$project" config --get remote.origin.url)" || die "$project has no origin remote."
+  full="$(agentctl repo-name "$origin")" || die "origin is not a plain GitHub URL: $origin"
+  owner="${full%%/*}"; repo_name="${full#*/}"
+  # Sandbox names are limited to 63 characters, so they carry a short tag: the first
+  # 8 characters of the name and 6 of a hash of owner/name.
+  tag="$(printf '%s' "$repo_name" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9\n' '-' | cut -c1-8 | sed 's/-*$//')-$(short_hash "$(printf '%s' "$full" | tr '[:upper:]' '[:lower:]')")"
+  # One folder per owner and per name: two repositories never share a helper or logs.
+  helper_dir="$state/helpers/$owner/$repo_name"
+  helper="$helper_dir/github-token"   # followed by -write or -read
+  log_dir="$state/logs/$owner/$repo_name"
 }
 
 # One helper per repository and permission set; the sbx proxy runs it on the host
 # when the sandbox needs a GitHub token. Rewritten on every run, so it always points
-# at the kit that is running.
+# at the kit that is running. The repository's name reaches it as data, in a file
+# next to it, never as script text: the name comes from the repository's own
+# configuration. The paths written into it are the kit's, this user's and the
+# absolute python3 found now (the sbx daemon's PATH may differ).
 install_helper() {
   if [ ! -s "$conf/app-id" ] || [ ! -s "$conf/key.pem" ]; then
     die "Put your agent App's id in $conf/app-id and its private key in $conf/key.pem first (docs/setup.md)."
   fi
   chmod 600 "$conf/key.pem"
-  mkdir -p "$(dirname "$helper")"
+  local py
+  py="$(command -v python3)" || die "python3 not found"
+  case "$kit$conf$py" in *[\"\$\`\\]*) die "a path contains a quote, \$, \` or \\: $kit $conf $py" ;; esac
+  mkdir -p "$helper_dir"
+  printf '%s\n' "$full" > "$helper_dir/repository.new"
+  mv -f "$helper_dir/repository.new" "$helper_dir/repository"
   for scope in write read; do
     cat > "$helper-$scope.new" <<EOF
 #!/usr/bin/env bash
-# Prints a one-hour "$scope" token of the agent GitHub App for $full. Run by the sbx proxy on the host.
+# Prints a one-hour "$scope" token of the agent GitHub App for the repository named in
+# ./repository. Run by the sbx proxy on the host.
 set -euo pipefail
+here="\$(cd "\$(dirname "\$0")" && pwd)"
+IFS= read -r repo < "\$here/repository"
 cd /
 export AGENT_APP_ID="\$(cat "$conf/app-id")" AGENT_APP_KEY="$conf/key.pem"
-exec python3 -I "$kit/tools/run.py" app-token --repo "$full" --profile $scope
+exec "$py" -I "$kit/tools/run.py" app-token --repo "\$repo" --profile $scope
 EOF
     chmod 700 "$helper-$scope.new"
     mv -f "$helper-$scope.new" "$helper-$scope"
@@ -108,19 +130,32 @@ no_secrets_in_tree() {
   local found
   # -z: names arrive as they are. Otherwise git quotes a path with unusual
   # characters, and the closing quote would hide the file's ending from the pattern.
-  found="$(git -C "$project" ls-files --others -z 2>/dev/null | tr '\n\0' '?\n' \
+  local listing
+  listing="$(hgit -C "$project" ls-files --others -z | tr '\n\0' '?\n')" || die "cannot list the files of $project"
+  found="$(printf '%s\n' "$listing" \
     | grep -iE '(^|/)(\.env[^/]*|[^/]*\.pem|[^/]*\.key|[^/]*\.p12|[^/]*\.pfx|id_rsa[^/]*|id_ed25519[^/]*|id_ecdsa[^/]*|credentials[^/]*|[^/]*secret[^/]*|\.netrc|\.npmrc|\.pypirc)$' || true)"
   if [ -n "$found" ] && [ "${AGENT_ALLOW_FILES_IN_TREE:-0}" != "1" ]; then
     echo "These untracked files in $project would be readable from inside every sandbox:" >&2
     printf '%s\n' "$found" | sed 's/^/  /' >&2
     die "Move them out of the repository (credentials belong outside the repository, for example in ~/.config/). To proceed anyway: AGENT_ALLOW_FILES_IN_TREE=1"
   fi
+  # .git/ is mounted too. A remote URL with a user or token in it, or an extra HTTP
+  # header, would hand the agent your own GitHub credentials.
+  if hgit -C "$project" config --get-regexp '^remote\..*\.(url|pushurl)$' | grep -qE '://[^/]*@'; then
+    die "A remote URL of $project contains credentials, which the sandbox could read. Use a plain https://github.com/OWNER/REPO URL."
+  fi
+  if hgit -C "$project" config --get-regexp '^http\..*extraheader$' >/dev/null; then
+    die "$project sets http.extraheader in its git configuration, which the sandbox could read. Remove it."
+  fi
 }
-probe() {  # probe NAME URL -> prints "HTTP <code>", NONE or NOCURL; nothing if sbx exec failed
+probe() {  # probe NAME URL [direct] -> prints "HTTP <code>", NONE or NOCURL; nothing if sbx exec failed
+  # "direct" bypasses any proxy the sandbox is told about, to see whether the VM can
+  # reach the internet without going through the sbx proxy at all.
   # shellcheck disable=SC2016  # expanded by the shell inside the sandbox
   sbx exec "$1" -- sh -c 'command -v curl >/dev/null 2>&1 || { echo NOCURL; exit 0; }
-    code="$(curl -sS -o /dev/null -m 10 -w "%{http_code}" "$1" 2>/dev/null)" || code=000
-    if [ "$code" = "000" ]; then echo NONE; else echo "HTTP $code"; fi' sh "$2" 2>/dev/null | tail -n 1 || true
+    if [ "$2" = direct ]; then set -- "$1" --noproxy "*"; else set -- "$1"; fi
+    code="$(curl -sS -o /dev/null -m 10 -w "%{http_code}" "$@" 2>/dev/null)" || code=000
+    if [ "$code" = "000" ]; then echo NONE; else echo "HTTP $code"; fi' sh "$2" "${3:-}" 2>/dev/null | tail -n 1 || true
 }
 verify_network() {  # verify_network NAME NETWORK
   local result url
@@ -143,6 +178,16 @@ The sbx network preset is not deny-all, or a machine-wide rule allows it. See do
       *) cannot_check "$1" "${result:-sbx exec failed}" ;;
     esac
   done
+  # Around the proxy: by name and by address. Any answer at all means the VM has a
+  # way out that no allowlist governs.
+  for url in https://example.com/ https://1.1.1.1/; do
+    result="$(probe "$1" "$url" direct)"
+    case "$result" in
+      NONE) ;;
+      "HTTP "*) die "sandbox $1 reached $url without the proxy: the VM has direct network access. Do not use it." ;;
+      *) cannot_check "$1" "${result:-sbx exec failed}" ;;
+    esac
+  done
 }
 allow_hosts() {  # allow_hosts FILE [sbx policy options...]
   local file="$1"; shift
@@ -155,19 +200,23 @@ allow_hosts() {  # allow_hosts FILE [sbx policy options...]
 create() {  # create NAME HARNESS SCOPE NETWORK SETTINGS_FILE RECORD
   # Run as a process of its own (`sbx.sh _create`), never as `( create ... ) || ...`:
   # bash ignores errexit inside a command whose status is tested, so a failed
-  # `sbx create` or `sbx secret set` would not stop it. RECORD is written the moment
-  # `sbx create` has succeeded: only a sandbox this invocation created is removed.
+  # `sbx create` or `sbx secret set` would not stop it. RECORD gets the sandbox's
+  # name once the name is known to be free and before `sbx create` runs, so that a
+  # sandbox half made by a failed `sbx create` is removed too; a name that was
+  # already taken is never written, so another run's sandbox is never removed.
   valid_name "$1"
   no_secrets_in_tree
   # Never reuse a sandbox: whatever an earlier run left in it would carry over.
   if sbx ls 2>/dev/null | grep -qw -- "$1"; then
     echo "sandbox $1 already exists. Remove it first: sbx rm --force $1" >&2; exit 3
   fi
+  printf '%s\n' "$1" > "$6"
   (cd "$project" && sbx create --clone --name "$1" "$2" .)
-  : > "$6"
   # The real token never enters the VM: the proxy asks the helper when it needs one.
   sbx secret set github --sandbox "$1" --command "$helper-$3" --refresh 50m
   if [ "$4" = "build" ]; then allow_hosts "$here/allowlist-build.txt" --sandbox "$1"; fi
+  # Ollama on the host, for this sandbox only.
+  if [ "$2" = "ollama" ]; then sbx policy allow network --sandbox "$1" localhost:11434; fi
   # Deny rules for the harness: a second, soft layer under the token and the network.
   if [ "$2" = "claude" ]; then
     sbx exec "$1" -- mkdir -p /home/agent/.claude
@@ -182,6 +231,24 @@ usage_run() {
   exit 1
 }
 
+# Sandboxes left behind by runs that ended without cleaning up (killed, the Mac
+# restarted, `sbx rm` failed): their record names them and their process is gone.
+# A leftover sandbox still holds a secret whose helper mints fresh tokens.
+sweep() {
+  local rec left pid
+  for rec in "$log_dir"/run.??????; do
+    [ -f "$rec" ] || continue
+    pid="$(cat "$rec.pid" 2>/dev/null || true)"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then continue; fi
+    left="$(head -n 1 "$rec" 2>/dev/null || true)"
+    if [ -n "$left" ] && ! sbx rm --force "$left" >/dev/null 2>&1; then
+      echo "WARNING: could not remove a sandbox left by an earlier run: $left" >&2
+      continue
+    fi
+    rm -f "$rec" "$rec.pid"
+  done
+}
+
 # start HARNESS SCOPE NETWORK SETTINGS LABEL: create a sandbox for this run and
 # arrange its removal however the run ends. Sets $name and $log.
 start() {
@@ -190,18 +257,27 @@ start() {
   install_helper
   valid_harness "$1"; valid_label "$5"
   [ -f "$4" ] || die "no such settings file: $4"
-  # Unique per invocation: the second in hex, plus a random byte.
-  stamp="$(printf '%x%02x' "$(date +%s)" "$((RANDOM % 256))")"
+  mkdir -p "$log_dir"
+  sweep
+  # Unique per invocation: 48 random bits.
+  stamp="$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
   name="ag-$tag-$5-$1-$stamp"
   valid_name "$name"
-  mkdir -p "$log_dir"
   log="$log_dir/$5-$1-$stamp.log"
-  record="$log_dir/$5-$1-$stamp.created"
+  # This run's record, its own file: "<sandbox name> <pid of this run>" once the
+  # sandbox exists. Removal checks the name in it, never a file another run owns.
+  record="$(mktemp "$log_dir/run.XXXXXX")"
+  echo "$$" > "$record.pid"
   # shellcheck disable=SC2329  # run by the EXIT trap
   cleanup() {
-    if [ -e "$record" ]; then
-      sbx rm --force "$name" >> "$log" 2>&1 || echo "WARNING: could not remove sandbox $name" >&2
-      rm -f "$record"
+    if [ "$(head -n 1 "$record" 2>/dev/null)" = "$name" ]; then
+      if sbx rm --force "$name" >> "$log" 2>&1; then
+        rm -f "$record" "$record.pid"
+      else
+        echo "WARNING: could not remove sandbox $name; the next run tries again" >&2
+      fi
+    else
+      rm -f "$record" "$record.pid"
     fi
   }
   trap cleanup EXIT
@@ -234,7 +310,6 @@ That removes ALL your existing sbx network rules and starts from deny-all."
     sbx daemon restart
     # Every sandbox: source control and model providers. Registries are added per run.
     allow_hosts "$here/allowlist.txt"
-    if [ "${AGENT_OLLAMA:-0}" = "1" ]; then sbx policy allow network localhost:11434; fi
     if [ ! -s "$conf/app-id" ] || [ ! -s "$conf/key.pem" ]; then
       echo "Next: create your agent GitHub App and put its id and key in $conf (docs/setup.md)."
     fi

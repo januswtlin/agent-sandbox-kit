@@ -21,8 +21,13 @@ from . import apptoken, docs, doctor, profiles
 KIT_ROOT = Path(__file__).resolve().parents[2]
 
 
+# git run on the host in a repository an agent may have touched: never let that
+# repository's configuration start a program (core.fsmonitor and friends).
+SAFE_GIT = ["git", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.hooksPath=/dev/null"]
+
+
 def _root() -> Path:
-    out = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    out = subprocess.run([*SAFE_GIT, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
     return Path(out.stdout.strip()) if out.returncode == 0 else Path.cwd()
 
 
@@ -50,19 +55,11 @@ def cmd_app_token(args) -> int:
     if not app_id or not key:
         print("set AGENT_APP_ID and AGENT_APP_KEY (path to the App's private key)", file=sys.stderr)
         return 1
-    repo = args.repo
-    if not repo:
-        remote = subprocess.run(["git", "remote", "get-url", "origin"], capture_output=True, text=True).stdout
-        repo = apptoken.repo_from_remote(remote)
-    if not repo:
-        print("cannot tell which repository this is; pass --repo owner/name", file=sys.stderr)
+    if not apptoken.valid_repo(args.repo):
+        print(f"not a repository name: {args.repo!r}", file=sys.stderr)
         return 1
-    token = apptoken.installation_token(app_id, key, repo, profile=args.profile,
-                                        permissions=profiles.TOKEN_PERMISSIONS[args.profile])
-    if args.git_credential:
-        print(f"username=x-access-token\npassword={token}")
-    else:
-        print(token)
+    print(apptoken.installation_token(app_id, key, args.repo, profile=args.profile,
+                                      permissions=profiles.TOKEN_PERMISSIONS[args.profile]))
     return 0
 
 
@@ -113,8 +110,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("app-token", help="print a short-lived token for your agent GitHub App")
     p.add_argument("--app-id")
     p.add_argument("--key", help="path to the App's private key")
-    p.add_argument("--repo", help="owner/name (defaults to the origin remote)")
-    p.add_argument("--git-credential", action="store_true", help="output in git credential-helper format")
+    p.add_argument("--repo", required=True, help="owner/name")
     p.add_argument("--profile", choices=sorted(profiles.TOKEN_PERMISSIONS), default="write",
                    help="write (push branches) or read (cannot push)")
     p.set_defaults(func=cmd_app_token)
