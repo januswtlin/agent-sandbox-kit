@@ -1,0 +1,331 @@
+# 設定
+
+*English: [setup.md](setup.md)。兩份內容不一致時以英文版為準。*
+
+本頁一步一步、依序設定一台 Mac。請依序進行：若漏掉前面的步驟，後面有些步驟會失敗（沒有 `sbx` 時，`agentctl doctor` 會失敗）。想知道這套 kit 是什麼、為什麼這樣設計，請閱讀 [README](../README-zh-TW.md) 與 [guideline](guideline-zh-TW.md)。完成後，請執行 [checklist](checklist-zh-TW.md)。
+
+這套 kit 的任何部分都尚未在真實的 Mac、真實的 Docker Sandboxes 或真實的 GitHub 上執行過。`sbx` 指令依據 2026 年 11 月讀到的文件撰寫。步驟中寫「預期」之處，指的是程式碼的設計意圖，而不是實際看過的結果。若實際情況不同，請以實際情況為準，並記下差異。
+
+## 1. 需求
+
+- 一台 Mac。`agentctl doctor` 是為 macOS 撰寫的；在其他系統上它只會發出警告。
+- Python 3.11 或更新版本、`git`、`openssl` 與 `gh`（GitHub CLI，只有 `agentctl rulesets` 需要）。
+- 一個能建立 GitHub App 並將它安裝到你的 repo 的 GitHub 帳號。
+- 至少一個 AI 程式開發訂閱，例如 Claude 或 ChatGPT（Codex）。你不需要任何 API key，也不需要兩者都有。
+- 每個你想讓 agent 作業的 repo，都已 clone 到這台 Mac 上，且 `origin` remote 指向 GitHub。
+
+檢查 Python 版本：
+
+```bash
+python3 --version
+```
+
+預期為 `Python 3.11` 或更高。
+
+## 2. macOS 帳號與環境衛生
+
+請手動完成。`agentctl doctor`（步驟 7）只檢查其中一部分，並非全部。
+
+- 使用的 macOS 帳號只放你願意讓 agent 靠近的東西，或依 [guideline](guideline-zh-TW.md) 的說明，讓私人資料不在 agent 能碰到的範圍內。
+- 開啟 Time Machine 或其他備份。有備份，被刪除或覆寫的檔案才能還原。
+- 不要給終端機「完整磁碟取用權限」（Full Disk Access）。從它啟動的每個 agent 都會繼承這項權限。請到「系統設定」、「隱私權與安全性」、「完整磁碟取用權限」，把終端機移除。
+- 在「系統設定」、「隱私權與安全性」的「輔助使用」與「螢幕錄製」中，移除 agent 類型的 App。
+- 不要把 agent 的擴充功能放進你日常使用的瀏覽器設定檔。
+- 不要在主機上安裝 `claude` 或 `codex` 來在那裡執行 agent。agent 在 sandbox 中執行。`agentctl doctor` 在主機上找到它們時會發出警告。
+- 把 repo 放在 iCloud 不會同步的位置，例如 `~/dev`，不要放在 `~/Documents`、`~/Desktop` 或 `~/Library`。`agentctl run` 在那些位置會拒絕啟動。
+
+像這樣把 repo 放到安全的位置：
+
+```bash
+mkdir -p ~/dev && cd ~/dev && gh repo clone OWNER/REPO && cd REPO
+```
+
+預期在 `~/dev/REPO` 得到一份 clone。
+
+## 3. 安裝 Docker Sandboxes
+
+請在任何 `agentctl doctor` 步驟之前完成。沒有 `sbx` 時，`agentctl doctor` 與 `agentctl setup` 都會失敗。
+
+依照 `sbx` 的文件說明安裝（https://docs.docker.com/ai/sandboxes/）。然後登入：
+
+```bash
+sbx login
+```
+
+確認它在你的 `PATH` 中：
+
+```bash
+command -v sbx
+```
+
+預期會印出一個路徑。若沒有印出任何東西，代表 `sbx` 沒有安裝，或不在 `PATH` 中。
+
+## 4. 安裝 kit
+
+把 kit clone 到你要交給 agent 的 repo 以外的地方，例如：
+
+```bash
+git clone https://github.com/OWNER/agent-sandbox-kit ~/dev/agent-sandbox-kit
+```
+
+請從你審查過的 tag 或 `main` 安裝，不要從 clone 剛好 checkout 的任何 branch 安裝：你安裝的東西會以你的權限在你的 Mac 上執行。請 checkout 你審查過的版本，或傳入它的 tag：
+
+```bash
+cd ~/dev/agent-sandbox-kit && ./install.sh TAG_OR_main
+```
+
+不帶引數時，它會安裝 `HEAD`。安裝程式會印出版本、它的 tag，以及包含它的 branch，並在終端機中執行時詢問 `Install it? [y/N]`。請讀過那一行，只有在它就是你審查過的版本時才回答 `y`。`AGENT_SANDBOX_YES=1` 會略過這個詢問（供 script 使用）。
+
+你回答之後，預期會看到類似下列的行：
+
+```text
+installed kit <sha> in ~/.local/share/agent-sandbox-kit/versions/<sha>
+current: <sha>
+launcher: ~/.local/bin/agentctl
+```
+
+若安裝程式印出「add ~/.local/bin to your PATH」，請把它加進你的 shell 設定檔，並開啟新的終端機。
+
+這個步驟做了什麼：
+
+- 以完整的 commit SHA 把 kit 解開到 `~/.local/share/agent-sandbox-kit/versions/<sha>/`，並設為唯讀。agent 在 repo 中做的任何事，都無法改變在你 Mac 上執行的程式碼。
+- 讓 `~/.local/share/agent-sandbox-kit/current` 指向它。
+- 把 `agentctl` launcher 放進 `~/.local/bin`。
+
+檢查：
+
+```bash
+agentctl version
+```
+
+預期會看到完整的 commit SHA。
+
+若要為單一指令執行另一個已安裝的版本，請給它完整的 40 字元 SHA：
+
+```bash
+AGENT_SANDBOX_KIT_VERSION=<sha> agentctl version
+```
+
+過短或格式錯誤的值會被拒絕。
+
+## 5. 建立你的 agent GitHub App
+
+每位開發者為自己的 agent 建立一個 GitHub App，例如 `alice-agent`。agent 之後以這個 App 的身分行動，而不是以你的身分。無論你自己的角色是什麼，App 的權限就是你授予的那些。它的 token 只有效一小時。commit 與留言會顯示是哪位開發者的 agent 做的。它不佔付費席位。[GitHub suggestions](suggestions/github-zh-TW.md) 對這些權限有更詳細的說明。
+
+在你的帳號中，前往 Settings、Developer settings、GitHub Apps、New GitHub App。然後：
+
+- 以你自己命名，例如 `alice-agent`。
+- Homepage URL：任何你擁有的頁面，例如 App 自己的頁面。
+- 取消勾選 Webhook 的 Active。不訂閱任何事件。
+- Repository permissions：Contents: Read and write；Pull requests: Read and write；Issues: Read and write；Metadata: Read。其他都不要。尤其不要 Workflows、Administration、Commit statuses、Secrets 或 Variables。
+- Where can this GitHub App be installed：若 repo 屬於某個組織，選擇 Any account。限於「Only on this account」的 App 無法安裝到組織的 repo。另一種做法是在組織底下建立它，這需要組織 owner 或 App manager。
+- 建立它，然後記下 App ID。
+- 在「Private keys」下產生一把 private key。會下載一個 `.pem` 檔案。
+
+這份清單是 App 最多能做的事。沒有任何 sandbox 會拿到全部。每次執行時，proxy 會向你 Mac 上的 helper 要一個有效一小時的 token，並縮減為 kit 中固定的兩種 profile 之一：
+
+| Profile | 使用者 | Contents | Pull requests | Issues |
+|---|---|---|---|---|
+| `write`（預設） | `agentctl run` | write | read | write |
+| `read` | `agentctl run --read-only`、`agentctl check` | read | write | write |
+
+`write` token 可以 push branch，並在 issue 上留言或加 label，但依它所持有的權限，無法開啟、review 或 merge pull request。`read` token 不能 push，但可以 review。一項但書：GitHub 的 merge endpoint 只要求 Contents: write，所以除非套用 `main-merge` ruleset，否則 `write` token 可以透過 API merge pull request。請見步驟 5.2 與 [GitHub suggestions](suggestions/github-zh-TW.md)。
+
+### 5.1 把 App 的 id 與 key 放到 Mac 上
+
+它們留在主機上、所有 repo 之外，sandbox 中的任何東西都讀不到。把 `APP_ID` 換成你的 App ID：
+
+```bash
+mkdir -p ~/.config/agent-app && echo APP_ID > ~/.config/agent-app/app-id
+```
+
+把你下載的 key 移到定位並限制權限：
+
+```bash
+mv ~/Downloads/YOUR_APP.private-key.pem ~/.config/agent-app/key.pem && chmod 600 ~/.config/agent-app/key.pem
+```
+
+預期 `~/.config/agent-app/` 中有兩個檔案：`app-id`（一行）與 `key.pem`（權限 600）。若其中任一個不存在或是空的，`agentctl run` 會停止，並顯示一則指出這些路徑的訊息。若要使用其他目錄，請設定 `AGENT_APP_DIR`。
+
+### 5.2 把 App 安裝到你的 repo
+
+在 App 的頁面上，選 Install App，選你的帳號或組織，然後選「Only select repositories」，並挑出你想讓 agent 作業的 repo。請安裝在個別的 repo 上，不要裝在全部的 repo 上。組織的 repo 需要組織 owner 核准；若你不是 owner，GitHub 會向他們送出請求。
+
+每次執行都會為你所在的那一個 repo 產生一個 token。沒有安裝 App 的 repo，會在第一次要 token 時失敗，而不是在一開始就失敗。
+
+然後請 repo 的管理員套用建議的 ruleset（見 [GitHub suggestions](suggestions/github-zh-TW.md)）。管理員執行：
+
+```bash
+agentctl rulesets OWNER/REPO
+```
+
+預期會看到 `created ruleset 'main'`、`created ruleset 'main-merge'` 與 `created ruleset 'tags'`（第二次執行則是 `updated`）。它需要 `gh` 以該 repo 管理員的身分登入。私有 repo 需要付費的 GitHub 方案才能使用 ruleset。這個步驟對設定而言是選用的，但 checklist 的 D 區會測試它，而且沒有 `main-merge` 時，push token 可以透過 API merge pull request。
+
+## 6. 執行 `agentctl setup`
+
+每台 Mac 執行一次：
+
+```bash
+agentctl setup
+```
+
+它依序會：
+
+1. 關閉 SSH agent forwarding（`sbx settings set ssh.agentForwardingEnabled false`）與共用的 skills store（`sbx settings set skills.defaultMode off`）。兩者都是整台機器的設定。
+2. 套用 `deny-all` 網路 preset（`sbx policy init deny-all`）。
+3. 重新啟動 sbx daemon。
+4. 為這台 Mac 上的每個 sandbox 允許 `sandbox/allowlist.txt` 中的主機：原始碼控管（GitHub）與模型供應商。套件 registry 不在那份清單中。
+
+預期會看到這一行：`Done. Log in to your harnesses as the sbx documentation describes.` 若 App id 或 key 尚未就位，它還會印出一行指向步驟 5.1 的「Next:」。
+
+若 sbx 已經有網路 preset（例如 Docker 的「balanced」preset），步驟 2 會失敗並說明原因，因為 sbx 無法就地更改 preset。重設會**移除這台 Mac 上所有 sbx 的網路規則**，包括與這套 kit 無關的 sandbox 的規則。請先記下你仍需要的規則，然後：
+
+```bash
+AGENT_RESET_POLICY=1 agentctl setup
+```
+
+setup 會留下一個標記（`~/.local/state/agent-sandbox-kit/sbx-deny-all`），讓一般的重新執行略過步驟 2。這個標記只是方便用的：每次 sandbox 啟動都會探測真實的網路（見下文），所以被改動的 preset 無論如何都會被發現。
+
+allowlist 是整台機器的設定。這台 Mac 上的每個 sandbox，包括你用 `sbx` 手動建立的，都會得到其中的主機。
+
+## 7. 登入你的 harness
+
+依 sbx 文件對每個 harness 的說明登入。撰寫本文時：
+
+- Codex：`sbx secret set openai --oauth`，在主機上執行。
+- Claude Code：`/login`，在 sandbox 內執行。
+
+尚未驗證：以這種方式完成的登入，之後建立的 sandbox 是否可以使用。每次 `agentctl run` 都會建立全新的 sandbox，所以若不行，每次互動式執行可能都需要重新登入 Claude Code，而無人值守的執行會在登入時失敗。請記錄有效的方法。
+
+## 8. 檢查這台 Mac
+
+```bash
+agentctl doctor
+```
+
+請在你打算使用的 repo 內執行。預期每項檢查一行，為 `[  ok]`、`[warn]` 或 `[FAIL]`。它檢查：
+
+- repo 不在 Documents、Desktop、iCloud Drive 或 CloudStorage 底下
+- 終端機沒有完整磁碟取用權限（它會嘗試列出 `~/Library/Mail`、`Safari` 與 `Messages`）
+- 存在 Time Machine 的備份目的地（沒有則發出警告；可能另有其他備份）
+- 已安裝 `sbx`
+- 主機上沒有安裝 `claude` 與 `codex`（若有則發出警告）
+
+請修正每一個 FAIL。只有在你從不在主機上執行 `claude` 或 `codex` 時，才可以接受關於它們的警告。只要有任何檢查為 FAIL，結束狀態碼就是 1。
+
+## 9. 第一次執行與第一次檢查
+
+在已安裝 App 的 repo 內：
+
+```bash
+cd ~/dev/REPO && agentctl check
+```
+
+它會建立一個全新的 sandbox，把 kit 的工具複製進去，在那裡執行 `agentctl doctor --inside`，然後移除該 sandbox。預期每項檢查一行：看不到私人的主機資料夾、主機 repo 以唯讀方式掛載、沒有 SSH 或雲端憑證資料夾、沒有可用的 SSH agent、環境中沒有真實的 GitHub token，以及 `https://example.com` 被封鎖。全部都應該顯示 `ok`。在那之前，script 會從新 sandbox 內部探測網路。經由 proxy 時，`https://github.com/` 必須有回應，`https://example.com/` 與 `https://registry.npmjs.org/` 則必須沒有回應。繞過 proxy 時（`curl --noproxy '*'`），`https://example.com/` 與 `https://1.1.1.1/`（以名稱與以位址）都必須完全沒有回應。若應該被封鎖的有回應，執行會停止並指出該 URL。
+
+`agentctl check codex` 對 Codex 做同樣的檢查，`agentctl check ollama` 則對 Ollama。這項檢查使用 `read` token。
+
+接著是互動式執行。harness 預設為 Claude Code：
+
+```bash
+agentctl run
+```
+
+預期看到一行 `sandbox ag-... is ready; it is removed when you leave it.`，然後是 harness。你離開時，sandbox 會被移除。每次執行都是從 repo 的全新 clone 建立的新 sandbox；沒有任何東西會延續。
+
+選項全部是選用的，可在 harness 之後以任意順序給出：
+
+| 選項 | 效果 |
+|---|---|
+| `claude`、`codex`、`ollama` | harness。預設為 `claude` |
+| `--read-only` | 使用 `read` token：不能 push，可以 review pull request |
+| `--build-network` | 另外允許 `sandbox/allowlist-build.txt` 中的套件 registry |
+| `--settings FILE` | 使用這個 Claude Code 設定檔，取代 `sandbox/claude-settings.json` |
+| `--label NAME` | 這次執行的名稱（a-z、0-9、`-`；最多 20 個字元），是 sandbox 名稱的一部分 |
+| `--prompt TEXT` | 無人值守執行：harness 取得這段 prompt，結束時 sandbox 即被移除 |
+
+無人值守的執行：
+
+```bash
+agentctl run --prompt "Reply with the single word ok and stop."
+```
+
+預期結尾會有 `log: <path>`。log 留在主機的 `~/.local/state/agent-sandbox-kit/logs/` 底下。無人值守時，Claude Code 執行 `claude -p`，Codex 執行 `codex exec`，Ollama 執行 `codex exec --oss`。Ollama 的模型是 `devstral`，除非你設定 `OLLAMA_MODEL`。
+
+`agentctl run` 在下列情況會拒絕啟動：
+
+- 在 git repo 之外，或在 kit 自己的 repo 中
+- 在 `~/Documents`、`~/Desktop` 或 `~/Library` 底下
+- `origin` 不是單純的 GitHub URL（`https://github.com/OWNER/REPO`、`git@github.com:OWNER/REPO` 或 `ssh://git@github.com/OWNER/REPO`），或含有不尋常的字元
+- 任何 remote URL 含有憑證（`user:token@`）
+- repo 的 git 設定中設有任何 `http.*.extraheader`
+- repo 中有看起來像機密的未追蹤檔案（名稱如 `.env*`、`*.pem`、`*.key`、`id_rsa*`、`credentials*`、`.netrc`）
+- 探測發現網路與 kit 預期的不同
+
+kit 自己在主機上的 `git` 指令，執行時會關閉 `core.fsmonitor`、`core.untrackedCache` 與 hook，所以 repo 的設定無法在你的 Mac 上啟動程式。
+
+clone 模式會讓 sandbox 以唯讀方式看到整個 repo 目錄，包括被忽略的檔案，所以不要在其中放任何機密。若仍要略過機密名稱檢查，請設定 `AGENT_ALLOW_FILES_IN_TREE=1`。若要在探測無法從內部連到 `github.com` 時繼續，請設定 `AGENT_SKIP_NETWORK_PROBE=1`。兩者都會削弱邊界；請在明知後果的情況下使用。
+
+若某次執行結束時沒有清理（被中止，或 Mac 重新啟動），該 repo 下一次的 `agentctl run` 或 `agentctl check` 會移除遺留的 sandbox；它的紀錄在 `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/`。遺留的 sandbox 仍持有 token helper，所以不要讓它被放著太久。若要手動列出並移除：
+
+```bash
+sbx ls
+```
+
+```bash
+sbx rm --force NAME
+```
+
+現在請執行 [checklist](checklist-zh-TW.md)。這是唯一能知道邊界在你的 Mac 上是否成立的方法。
+
+## 10. 僅使用 Codex 的路徑
+
+若你只使用 Codex，你需要步驟 1 到 6、步驟 7 中的 Codex 登入，以及以 `codex` 為 harness 的步驟 8 與 9。你可以略過 checklist 中與 Claude Code 有關的部分。
+
+```bash
+agentctl check codex
+```
+
+```bash
+agentctl run codex
+```
+
+Claude Code 的 deny rule（`sandbox/claude-settings.json`）不適用於 Codex；對 Claude Code 而言，它們只是方便，不是控制措施：它們很容易被繞過，也可以在 VM 內被改寫。真正的限制是 token、網路與 ruleset。`sandbox/codex-config.example.toml` 示範了可以複製到 sandbox 內 `~/.codex/config.toml` 的設定。請先對照目前的 Codex 文件確認選項名稱；它們在不同版本之間曾經改變。
+
+## 11. Ollama，之後再說
+
+Ollama 在 Mac 上執行，而不是在 sandbox 中，因為它需要 GPU。
+
+`agentctl setup` 中不需要任何設定。`agentctl run ollama` 只為那一個 sandbox 允許 `localhost:11434`，其他 sandbox 都無法連到 Ollama。尚未驗證：那是否就是 sandbox 必須使用的位址（也可能是 `host.docker.internal:11434`）。用下列指令啟動：
+
+```bash
+agentctl run ollama
+```
+
+請提高 Ollama 的 context window（例如 `OLLAMA_CONTEXT_LENGTH=32768`）；預設值很小，agent 會在不知不覺中遺失指示的開頭部分。請選擇你的記憶體負擔得起的模型。
+
+## 12. 升級與移除
+
+升級時，更新你的 kit clone，閱讀變更內容，然後安裝新的 commit：
+
+```bash
+cd ~/dev/agent-sandbox-kit && git pull && ./install.sh
+```
+
+舊版本仍保持安裝；`current` 會移動。若 release notes 或 commit 訊息說機器設定有變，請重新執行 `agentctl setup`；在更動 sandbox script、token profile 或 allowlist 之後，請重新執行 [checklist](checklist-zh-TW.md)。每次執行都會重寫它的 token helper，所以它們會跟隨正在執行的版本。
+
+若要回到舊版本，請再次安裝較早的 commit，或以 `AGENT_SANDBOX_KIT_VERSION=<sha>` 為單一指令執行它。
+
+要移除舊版本（它們是唯讀的）：
+
+```bash
+chmod -R u+w ~/.local/share/agent-sandbox-kit/versions/<sha> && rm -rf ~/.local/share/agent-sandbox-kit/versions/<sha>
+```
+
+要完整移除 kit，請先移除它遺留的任何 sandbox（`sbx ls`），然後：
+
+```bash
+chmod -R u+w ~/.local/share/agent-sandbox-kit && rm -rf ~/.local/share/agent-sandbox-kit ~/.local/bin/agentctl ~/.local/state/agent-sandbox-kit
+```
+
+這會刪除 `~/.local/state/agent-sandbox-kit/` 底下的 log；若想保留，請先備份。`agentctl setup` 更改了整台機器的 `sbx` 設定與網路規則，而這個指令不會還原它們。請用 `sbx` 指令檢視它們。你的 App、它在 `~/.config/agent-app/` 中的 key，以及它在 GitHub 上的安裝都會保留，直到你刪除它們：若不再使用，請在 GitHub 上解除安裝該 App 並刪除 key。ruleset 會留在 repo 上，直到管理員移除。
