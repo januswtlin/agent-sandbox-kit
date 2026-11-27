@@ -1,0 +1,65 @@
+# Agent Sandbox Kit
+
+*繁體中文：[README-zh-TW.md](README-zh-TW.md). The English version governs if the two differ.*
+
+A guideline and a few small tools for running AI coding agents (Claude Code, Codex, later Ollama) on a Mac with two goals:
+
+1. An agent cannot reach your private data.
+2. An agent cannot do irreversible damage, on the Mac or on GitHub.
+
+The kit does this with capability boundaries, not with instructions to the agent. The agent runs in a throwaway Docker Sandboxes microVM, with a deny-all network plus a short allowlist, and with a one-hour GitHub token that is limited to one repository. An agent that ignores every rule it was given still cannot cross these boundaries.
+
+## What it is not
+
+The kit knows one unit: a git repository on your Mac with a GitHub origin. It knows nothing about your project, your branches, how you plan work or how you review it. Tools that schedule or coordinate agents can be built on top of it; the kit does not need them.
+
+It is also not a guarantee. See "Status" below.
+
+## The four commands
+
+All commands go through the `agentctl` launcher.
+
+| Command | What it does |
+|---|---|
+| `agentctl setup` | Once per Mac. Locks Docker Sandboxes down: SSH agent forwarding off, shared skills off, a deny-all network preset, the base allowlist. |
+| `agentctl run [claude\|codex\|ollama]` | Run from inside a repository. Starts a fresh sandbox for it, runs the agent, removes the sandbox when the run ends. Interactive, or unattended with `--prompt`. |
+| `agentctl check [HARNESS]` | Starts a fresh sandbox, runs the boundary checks from inside it, removes it. |
+| `agentctl doctor` | Checks this Mac's hygiene: repository location, Full Disk Access, backup, Docker Sandboxes installed, agent CLIs on the host. |
+
+Two more are for admins: `agentctl rulesets [OWNER/REPO]` applies the suggested GitHub rulesets, and `agentctl version` prints the installed version.
+
+Useful `run` options: `--read-only` (a token that cannot push), `--build-network` (also allow package registries), `--settings FILE` (Claude Code deny rules), `--label NAME`, `--prompt TEXT`.
+
+## Install
+
+From a clone of this repository:
+
+```bash
+./install.sh
+```
+
+This installs a version by commit SHA under `~/.local/share/agent-sandbox-kit/versions/`, read-only, and puts the `agentctl` launcher in `~/.local/bin`. Then, once per Mac:
+
+```bash
+agentctl setup
+```
+
+Before this works you also need Docker Sandboxes and your own agent GitHub App. [docs/setup.md](docs/setup.md) has every step, in order.
+
+## Where to read next
+
+| Document | Read it to |
+|---|---|
+| [docs/guideline.md](docs/guideline.md) | Understand the design: principles, trust zones, what each control stops, known limitations. |
+| [docs/setup.md](docs/setup.md) | Set up one Mac, step by step. |
+| [docs/checklist.md](docs/checklist.md) | Try to break the boundary yourself and record what happened. |
+| [docs/suggestions/agents-md.md](docs/suggestions/agents-md.md) | Copy rules into your own project's `AGENTS.md`. |
+| [docs/suggestions/github.md](docs/suggestions/github.md) | Set up the agent GitHub App's permissions and the repository rulesets. |
+
+## Status
+
+Nothing here has been run against real Docker Sandboxes, GitHub or a Mac. The `sbx` commands follow its documentation as read in November 2026. Treat every control as unproven until you have run [docs/checklist.md](docs/checklist.md) on your own machine. The guideline lists what is not yet verified and what the kit cannot do.
+
+## Languages
+
+Each document has an English source and a Traditional Chinese rendering next to it, `name-zh-TW.md`. If they differ, the English one governs.

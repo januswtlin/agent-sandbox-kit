@@ -1,6 +1,5 @@
-# Extra hosts for stages that install dependencies and run tests (design, tests,
-# impl and its fix variants). Review, triage, product-owner and planner sandboxes
-# do not get these. See tools/agentctl/profiles.py.
+# Extra hosts for a run that installs dependencies and runs tests:
+# `agentctl run --build-network`. Other runs do not get these.
 
 # Package registries. Remove the ones the project does not use.
 registry.npmjs.org

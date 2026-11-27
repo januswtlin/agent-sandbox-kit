@@ -1,5 +1,5 @@
 # Hosts every agent sandbox may reach. Everything else is denied.
-# Package registries are in allowlist-build.txt and go to building stages only.
+# Package registries are in allowlist-build.txt, for runs with --build-network only.
 # One host per line. Keep this list short: every entry is a place data can be sent.
 
 # Source control

@@ -1,4 +1,4 @@
-"""Bilingual documentation lint ([docs] in agentdev.toml).
+"""Bilingual documentation lint for this repository (`agentctl docs-lint`).
 
 English is the source: `name.md`. The translation sits next to it as
 `name-<lang>.md`, for example `name-zh-TW.md`. This check catches structural drift (a missing file, a

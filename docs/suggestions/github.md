@@ -1,0 +1,62 @@
+# Suggested GitHub settings
+
+*繁體中文：[github-zh-TW.md](github-zh-TW.md). The English version governs if the two differ.*
+
+The kit's token and the repository's rulesets are what GitHub itself enforces, so they matter more than anything written in a prompt. This page covers the agent App's permissions, how to install it, the three rulesets and a few repository settings. None of it has been run against real GitHub yet.
+
+## The agent App
+
+Each developer creates one GitHub App of their own for their agents, for example `alice-agent`. Why an App and not a personal token is explained in [guideline.md](guideline.md). Its id and private key stay on the Mac, in `~/.config/agent-app/`. [setup.md](setup.md) has the steps.
+
+Grant the App these repository permissions and nothing else:
+
+| Permission | Level | Why |
+|---|---|---|
+| Contents | Read and write | Read the code; push branches. |
+| Pull requests | Read and write | The `--read-only` profile needs write to review. |
+| Issues | Read and write | Comment and label. |
+| Metadata | Read | Required by GitHub. |
+
+`agentctl run` does not use the App's full permissions. Each run's token is a subset: the default `write` profile asks for contents write, pull requests read, issues write; `--read-only` asks for contents read, pull requests write, issues write. The token is limited to one repository and lasts one hour.
+
+Do not grant:
+
+| Permission | Why not |
+|---|---|
+| Workflows | Lets a pushed change edit `.github/workflows/`, which runs with the repository's secrets and permissions. |
+| Administration | Lets the token change rulesets, collaborators and settings, including the controls on this page. |
+| Secrets (and Actions secrets or variables) | Lets the token read or replace secrets. |
+| Commit statuses (and Checks) | Lets an agent mark its own work as passing. |
+
+Leave webhooks off and the callback URL empty. Make the App private ("Only on this account"), so nobody else can install it.
+
+## Install it on single repositories
+
+When you install the App, choose "Only select repositories" and pick the repositories you want agents to work on, one by one. Never "All repositories". A repository the App is not installed on is a repository `agentctl run` cannot get a token for, which is the safe default. Add a repository when you need it.
+
+## The three rulesets
+
+`agentctl rulesets [OWNER/REPO]` creates or updates these on one repository from `github/rulesets/*.json`. A repository admin (a person, not an agent) runs it. It needs the `gh` CLI logged in as that admin. Private repositories need a paid GitHub plan (Team or above) for rulesets.
+
+| Ruleset | Applies to | What it does |
+|---|---|---|
+| `main` | The default branch | Changes only through a pull request; no deletion; no force-push. Nobody bypasses it, admins included. Required approvals are set to 0 so that you can merge your own pull requests; raise the number if your team reviews. |
+| `main-merge` | The default branch | Only repository admins may update it. A push token cannot merge a pull request through the API, because a merge is an update of the branch. |
+| `tags` | All tags | Only admins may create, move or delete a tag. It also stops a tag named like a branch (for example `origin/main`) from passing for that branch. |
+
+Consequence of `main-merge`: only admins can merge, whoever opens the pull request. On a team where non-admins merge, change that ruleset's bypass list before applying it, and accept that a token with the same role can then merge.
+
+## Repository settings
+
+- Delete head branches automatically after merge. It keeps old agent branches from piling up.
+- Squash, merge commit or rebase is your choice. The `main` ruleset allows all three.
+- Keep Actions' default workflow token read-only (Settings, Actions, General). Agents cannot change this setting, but a person should have set it.
+- Turn on secret scanning and push protection if your plan offers them. They are a second chance after rule 4 in [agents-md.md](agents-md.md) fails.
+
+## What rulesets cannot do
+
+- They are per repository, not per path. A token that can push can push to any branch that no ruleset covers, and can delete or overwrite such a branch. The kit does not add a ruleset for every branch pattern; add one if you keep long-lived branches besides the default.
+- They do not read the change. A pull request an agent pushed can contain anything a person fails to review.
+- They do not apply to cloud agent sessions that act as your personal account, which is an admin. See [guideline.md](guideline.md).
+- They cost nothing to bypass for a person who is an admin and chooses to. They stop mistakes and compromised tokens, not you.
+- They are unverified. Run section D of [checklist.md](checklist.md) after applying them.

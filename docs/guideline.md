@@ -1,0 +1,147 @@
+# Guideline
+
+*繁體中文：[guideline-zh-TW.md](guideline-zh-TW.md). The English version governs if the two differ.*
+
+This document explains why the kit is built the way it is: the goals, the trust zones, what each control stops and what it does not. It has no setup steps; those are in [setup.md](setup.md). To test the controls, use [checklist.md](checklist.md).
+
+## 1. Goals
+
+1. An agent cannot reach your private data: files, browser sessions, mail, keys, other repositories.
+2. An agent cannot do irreversible damage: delete or rewrite what cannot be restored, change what guards the repository, or merge or release its own work.
+
+A third thing is not a goal: making the agent good. The kit limits what a bad run can do. It does not make a run better.
+
+## 2. Principles
+
+**Capability boundaries, not agent self-discipline.** An agent can be wrong, confused or hijacked by text it reads. A rule in a prompt is followed until it is not. So the kit limits what the agent can do (which files it sees, which hosts it reaches, which GitHub operations its token allows) and treats instructions to the agent as a convenience on top.
+
+**Mechanical checks.** Each control should be something you can test by trying to break it, and see refused. [checklist.md](checklist.md) is that test. A control nobody has tested counts as absent.
+
+**Fresh and disposable.** Every run starts a new sandbox and removes it afterwards. Nothing one run leaves behind reaches the next.
+
+**Least privilege, set outside the agent.** The token's permissions, the network allowlist and the deny rules live in the installed kit and on the host. Nothing in the repository an agent works on can widen them. The kit is installed by commit SHA, read-only, and runs with an isolated Python, so a branch cannot change which code runs on your Mac.
+
+**Say what is not covered.** Sections 8 and 9 list what is unverified and what the kit cannot do.
+
+## 3. Trust zones
+
+| Zone | What is in it | How far it is trusted |
+|---|---|---|
+| 1. The Mac | Your files, browser, mail, keys, the agent App's private key, the kit's code | Trusted. Agents do not run here. |
+| 2. The sandbox | One Docker Sandboxes microVM per run, with a private clone of one repository | Untrusted. Assume whatever runs here is hostile or wrong. |
+| 3. GitHub | The repository, its rulesets, the App's installation | Trusted for enforcement. It is the last line: what lands there is what others see. |
+| 4. Production | Anything a deploy or release from the repository touches | Out of the kit's scope. The kit's job is to keep the agent from getting there by itself. |
+
+The crossings between zones are what the controls guard:
+
+- Mac to sandbox: the repository, mounted read-only and cloned inside the VM. The token, supplied by a proxy on the host. Nothing else.
+- Sandbox to Mac: nothing. The agent works on a private clone, so it cannot change a file on the Mac, `.git/hooks` included.
+- Sandbox to network: the allowlist only.
+- Sandbox to GitHub: `git push` and the GitHub API, with a one-hour token for one repository.
+- GitHub to production: not the kit's business, but the rulesets keep an agent from reaching it by merging or tagging.
+
+## 4. What each control stops
+
+| Control | Stops | Does not stop |
+|---|---|---|
+| MicroVM per run (Docker Sandboxes) | Reading the Mac's files; a run affecting the next one | Anything inside the repository the agent was given. A bug in the VM or in `sbx`. |
+| Clone mode, repository mounted read-only | Changing files on the Mac, including `.git/hooks` | Reading everything in the repository directory, ignored files included. This is why `agentctl run` refuses to start when untracked files that look like secrets are there. |
+| Deny-all network preset plus the allowlist | Sending data to, or fetching code from, a host you did not list | Data sent to a host you did list: GitHub, the model providers. Whatever the agent sends there leaves the Mac. |
+| Network probe at every start | A sandbox that is more open than you think (a missing preset, a machine-wide rule) | An origin's own 403 or 5xx, which looks the same as the proxy's refusal. |
+| No credential in the VM; proxy-injected token | Stealing a long-lived credential; using SSH keys or your own login | Misuse of the token during its hour, within its permissions. |
+| SSH agent forwarding off, shared skills off | Using your keys through the host; picking up a skill from another context | |
+| One-hour token, one repository, two profiles | Touching other repositories; pushing from a `--read-only` run; opening or merging pull requests from a `write` run | Per-path limits (GitHub has none). Merging via the API unless the `main-merge` ruleset is applied. |
+| Rulesets | Direct pushes to the default branch, force-push, branch deletion, tag tricks, merging by the push token | Anything on branches no ruleset covers; a bad change a person approves. |
+| Claude Code deny rules | A few commands (force-push, `git tag`, `gh pr merge`, `gh repo delete`, edits to `.github/` and agent instruction files) | A different way to do the same thing. Not a boundary. Not applied to Codex. |
+| Mac hygiene | The paths around the sandbox: syncing, Full Disk Access, host-installed agents | Anything you do not do. Most of it is a rule you keep, not a control. |
+
+## 5. Identities and tokens
+
+**Why a GitHub App per developer.** The alternatives are your own personal token or a second GitHub user. A personal token carries everything you can do, including admin rights, and does not expire soon. A second user takes a seat and a long-lived token. An App has exactly the permissions you give it, whatever your own role is. Its installation tokens expire after an hour, and commits and comments made with them show which developer's agent acted. Each developer has their own App (for example `alice-agent`), so one developer's agents never hold another's access, and the private key sits only on that developer's Mac.
+
+**Where things live.** The App's id and private key are on the host, in `~/.config/agent-app/` (`app-id`, and `key.pem` with mode 600), outside every repository. The key never enters a sandbox. For each repository and profile, `agentctl run` writes a small helper into `~/.local/state/agent-sandbox-kit/helpers/`. The `sbx` proxy on the host runs the helper when the sandbox needs a GitHub token, and swaps a placeholder for the real token on the way out. The sandbox only ever holds the placeholder.
+
+**Two profiles.** Each token is for one repository and a subset of the App's permissions.
+
+| Profile | Permissions | The agent can | The agent cannot |
+|---|---|---|---|
+| `write` (default) | contents write, pull requests read, issues write | Push branches; comment on and label issues; read pull requests | Open, review or merge a pull request |
+| `read` (`--read-only`) | contents read, pull requests write, issues write | Read the repository; review pull requests; comment on and label issues | Push |
+
+These are constants in the installed kit on purpose. A repository cannot ask for more.
+
+The `read` profile holds pull requests write, which is also what opening a pull request needs. Whether GitHub lets such a token open one is unverified; assume it can. It cannot merge through the API, since merging needs contents write.
+
+A `write` token can still merge a pull request through the API on GitHub's current rules, even though it holds only pull requests read. The reason is that merging updates the default branch, and contents write allows pushes. The `main-merge` ruleset ([suggestions/github.md](suggestions/github.md)) closes that. Without it, treat "cannot merge" as unproven.
+
+## 6. Mac hygiene
+
+`agentctl doctor` checks what can be checked. The rest is a rule you keep.
+
+| Rule | Why |
+|---|---|
+| Keep repositories outside synced folders (not `~/Documents`, `~/Desktop`, iCloud Drive, `~/Library/CloudStorage`); use `~/dev`. | An accidental deletion in a synced folder spreads to every device. `agentctl run` refuses these locations. |
+| Keep nothing secret in a repository: no `.env`, keys or credentials, ignored files included. Keep them outside, for example in `~/.config/`. | Clone mode shows the whole directory to the sandbox. |
+| Do not give Full Disk Access to the terminal or the editor you start agents from. | Anything started from them inherits it, including a host-side agent. |
+| Do not run agent CLIs directly on the Mac. `doctor` warns when `claude` or `codex` is installed there. | A host-side agent has your whole account's reach. The sandbox is the point of the kit. |
+| Do not turn on computer use, screen recording or accessibility for agent desktop apps, and do not install agent extensions in the browser you use daily. Do not connect personal mail, drive or iCloud as an agent connector. | These paths bypass the VM and reach private data directly. No tool can enforce this; it holds only by not turning them on. |
+| Keep a backup (Time Machine or an equivalent). | The last defence against any damage the others missed. |
+| Optional: use a separate standard macOS account for development. | File permissions then keep private data out of reach. The cost is switching accounts. |
+
+## 7. Threats and controls
+
+| # | Threat | Controls | Residual risk |
+|---|---|---|---|
+| 1 | The agent reads your files on the Mac (documents, keys, browser data) | MicroVM; no host mounts beyond the read-only repository; `doctor --inside` checks that no private host folder is visible | A VM escape; files you put in the repository |
+| 2 | A secret sits in the repository and the agent reads it | Clone mode shows the whole directory; `agentctl run` refuses to start when untracked files that look like secrets exist | Secrets in tracked files; secrets with unusual names |
+| 3 | The agent changes files on the Mac, plants a git hook or changes the kit | Read-only repository, private clone, kit installed read-only and run with an isolated Python | Anything you copy out of the repository to the Mac and run |
+| 4 | The agent sends data to a host you did not allow | Deny-all preset, base allowlist, probe at every start | Data sent to GitHub or a model provider on the allowlist |
+| 5 | The sandbox is more open than you think | Probe from inside on every start; `agentctl check` | The probe cannot tell an origin's own 403 or 5xx from the proxy's refusal |
+| 6 | The agent steals a long-lived credential | None is in the VM; the key stays on the host; SSH agent forwarding off | A credential you put in the repository |
+| 7 | The agent misuses its GitHub token | One repository, one hour, two profiles; the App has no Workflows, Administration or Secrets | Anything allowed within one repository, such as pushing a bad branch |
+| 8 | The agent pushes to or rewrites the default branch | `main` ruleset | None, if applied. Without it, only the deny rules, which are soft |
+| 9 | The agent merges a pull request itself | `write` token has no pull request write; `main-merge` ruleset | A `write` token can merge via the API unless `main-merge` is applied |
+| 10 | The agent deletes branches or moves tags | `tags` ruleset for tags; deny rules (Claude Code only) | Branches other than the default can be deleted or rewritten with a push token |
+| 11 | The agent changes what guards it (workflows, settings, instruction files) | The App holds no Workflows or Administration permission; deny rules for `.github/`, `.claude/`, `.codex/`, `AGENTS.md`, `CLAUDE.md` (Claude Code only) | Instruction files can change in a pull request that a person approves; Codex has no deny rules |
+| 12 | Text the agent reads (an issue, a web page, a dependency) tells it what to do | Capability limits above; the rules in [suggestions/agents-md.md](suggestions/agents-md.md) | No control detects an injected instruction. The limits only cap what it can do |
+| 13 | An agent run goes on without anyone looking | Unattended runs log to the host; the sandbox is removed at the end; the token expires in an hour | Within that hour, anything the token allows |
+| 14 | A host-side agent or desktop app reaches the Mac directly | Hygiene rules; `doctor` warns about host-installed `claude` and `codex` | Only your discipline |
+| 15 | A cloud agent session uses your personal GitHub account | None in this kit | See section 8 |
+
+## 8. Cloud sessions are the exception
+
+Claude Code on the web and Codex cloud run on the provider's servers. They act as the personal GitHub account you connect to them, not as your agent App, and the sandbox, the token profiles and the network allowlist do not apply. Their reach is whatever that account can do, which is often your admin rights.
+
+If you use them:
+
+- Connect them to the repositories you choose, not to all of them.
+- Do not connect an account with admin rights if you can avoid it; the rulesets stop a push to the default branch but an admin can bypass some rules.
+- Keep the rulesets on. They are the only control that still applies.
+- Treat what they push like any other untrusted change.
+
+The checklist has a section for this.
+
+## 9. Not yet verified
+
+Nothing in the kit has been run against real Docker Sandboxes, GitHub or a Mac. In particular:
+
+- The `sbx` commands and options (`create --clone`, `secret set --command --refresh`, `policy init deny-all`, `exec`, `cp`, `rm`) follow its documentation as read in November 2026. Names and behaviour may differ.
+- That the token helper is run by the proxy, that the placeholder is swapped on the way out, and that the real token never appears inside the VM.
+- That the deny-all preset blocks what the checks expect, and that `AGENT_OLLAMA=1` opens only the host's Ollama port.
+- That the host's Ollama is reachable from the VM, and that Codex settings in `sandbox/codex-config.example.toml` are current.
+- The rulesets on real repositories, including that `main-merge` stops a merge from a push token, that the admin bypass works, and that the `tags` ruleset catches a tag named like a branch.
+- That GitHub gives a `read` token (pull requests write) no way to merge.
+- The doctor's macOS checks (Full Disk Access, Time Machine) on a real Mac.
+
+Run [checklist.md](checklist.md) and record the results. An item that fails is a defect in the kit or in your setup; do not rely on the control until it passes.
+
+## 10. Known limitations
+
+- The network probe cannot tell an origin's own 403 or 5xx from the proxy's refusal. A host that answers 403 for its own reasons looks blocked.
+- GitHub permissions are per repository, not per path. A token that can push can push any file in any branch it is allowed to.
+- A push token can merge a pull request through the API unless the `main-merge` ruleset, or an equivalent, is applied.
+- Cloud agent sessions are outside these controls (section 8).
+- Claude Code deny rules are soft and apply to Claude Code only. They do not apply to Codex or Ollama.
+- The whole repository directory is visible to the sandbox. Do not keep secrets in it.
+- Data the agent sends to an allowed host leaves the Mac: the model providers see what the agent sees.
+- The kit protects one Mac from agents. It does not protect a repository from a person who reviews carelessly.

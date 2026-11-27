@@ -1,0 +1,329 @@
+# Setup
+
+*繁體中文：[setup-zh-TW.md](setup-zh-TW.md). The English version governs if the two differ.*
+
+This page sets up one Mac, step by step, in order. Do the steps in order: some fail if an earlier one is missing (`agentctl doctor` fails without `sbx`). For what the kit is and why, read the [README](../README.md) and the [guideline](guideline.md). When you are done, run the [checklist](checklist.md).
+
+Nothing in this kit has run on a real Mac, against real Docker Sandboxes or against real GitHub. The `sbx` commands follow its documentation as read in November 2026. Where a step says "expect", that is what the code intends, not what has been seen. If reality differs, believe reality, and write down the difference.
+
+## 1. Requirements
+
+- A Mac. `agentctl doctor` is written for macOS; elsewhere it only warns.
+- Python 3.11 or newer, `git`, `openssl` and `gh` (the GitHub CLI, needed only for `agentctl rulesets`).
+- A GitHub account that can create a GitHub App and install it on your repositories.
+- At least one AI coding subscription, for example Claude or ChatGPT (Codex). You need no API key, and you do not need both.
+- Each repository you want agents to work on is cloned on this Mac, with an `origin` remote on GitHub.
+
+Check the Python version:
+
+```bash
+python3 --version
+```
+
+Expect `Python 3.11` or higher.
+
+## 2. The macOS account and hygiene
+
+Do this by hand. `agentctl doctor` (step 7) checks some of it, not all.
+
+- Use a macOS account that holds only what you are willing to have agents near, or keep private material out of reach as the [guideline](guideline.md) describes.
+- Turn on Time Machine or another backup. A backup is what makes a deleted or overwritten file recoverable.
+- Do not give your terminal Full Disk Access. Every agent started from it would inherit that. In System Settings, Privacy & Security, Full Disk Access, remove the terminal.
+- In System Settings, Privacy & Security, Accessibility and Screen Recording, remove agent-type apps.
+- Keep agent extensions out of your everyday browser profile.
+- Do not install `claude` or `codex` on the host to run agents there. Agents run in sandboxes. `agentctl doctor` warns when it finds them on the host.
+- Keep repositories where iCloud does not sync them, for example `~/dev`, not `~/Documents`, `~/Desktop` or `~/Library`. `agentctl run` refuses to start in those.
+
+Put a repository in a safe place like this:
+
+```bash
+mkdir -p ~/dev && cd ~/dev && gh repo clone OWNER/REPO && cd REPO
+```
+
+Expect a clone at `~/dev/REPO`.
+
+## 3. Install Docker Sandboxes
+
+Do this before any `agentctl doctor` step. `agentctl doctor` and `agentctl setup` both fail without `sbx`.
+
+Install `sbx` as its documentation describes (https://docs.docker.com/ai/sandboxes/). Then sign in:
+
+```bash
+sbx login
+```
+
+Check that it is on your `PATH`:
+
+```bash
+command -v sbx
+```
+
+Expect a path. If nothing prints, `sbx` is not installed or not on `PATH`.
+
+## 4. Install the kit
+
+Clone the kit somewhere outside the repositories you give agents, for example:
+
+```bash
+git clone https://github.com/OWNER/agent-sandbox-kit ~/dev/agent-sandbox-kit
+```
+
+Install it from that clone. With no argument it installs `HEAD`; pass a commit, branch or tag to install another:
+
+```bash
+cd ~/dev/agent-sandbox-kit && ./install.sh
+```
+
+Expect lines like these:
+
+```text
+installed kit <sha> in ~/.local/share/agent-sandbox-kit/versions/<sha>
+current: <sha>
+launcher: ~/.local/bin/agentctl
+```
+
+If the installer prints "add ~/.local/bin to your PATH", add it to your shell profile and open a new terminal.
+
+What this did:
+
+- Unpacked the kit by its full commit SHA into `~/.local/share/agent-sandbox-kit/versions/<sha>/` and made it read-only. Nothing an agent does in a repository can change the code that runs on your Mac.
+- Pointed `~/.local/share/agent-sandbox-kit/current` at it.
+- Put the `agentctl` launcher in `~/.local/bin`.
+
+Check it:
+
+```bash
+agentctl version
+```
+
+Expect the full commit SHA.
+
+To run another installed version for one command, give its full 40-character SHA:
+
+```bash
+AGENT_SANDBOX_KIT_VERSION=<sha> agentctl version
+```
+
+A short or malformed value is refused.
+
+## 5. Create your agent GitHub App
+
+Each developer creates a GitHub App for their own agents, for example `alice-agent`. Agents then act as that App, not as you. The App's permissions are exactly what you grant, whatever your own role is. Its tokens last one hour. Commits and comments show which developer's agent made them. It takes no paid seat. The [GitHub suggestions](suggestions/github.md) explain the permissions in more detail.
+
+In your account, go to Settings, Developer settings, GitHub Apps, New GitHub App. Then:
+
+- Name it after yourself, for example `alice-agent`.
+- Homepage URL: any page you own, for example the App's own page.
+- Untick Webhook, Active. Subscribe to no events.
+- Repository permissions: Contents: Read and write; Pull requests: Read and write; Issues: Read and write; Metadata: Read. Nothing else. In particular not Workflows, Administration, Commit statuses, Secrets or Variables.
+- Where can this GitHub App be installed: choose Any account if the repositories belong to an organization. An App limited to "Only on this account" cannot be installed on an organization's repository. Alternatively create it under the organization, which needs an organization owner or App manager.
+- Create it, then note the App ID.
+- Under "Private keys", generate a private key. A `.pem` file downloads.
+
+This list is the most the App can do. No sandbox gets all of it. For each run, the proxy asks a helper on your Mac for a one-hour token narrowed to one of two profiles, fixed in the kit:
+
+| Profile | Used by | Contents | Pull requests | Issues |
+|---|---|---|---|---|
+| `write` (default) | `agentctl run` | write | read | write |
+| `read` | `agentctl run --read-only`, `agentctl check` | read | write | write |
+
+A `write` token can push branches and comment or label on issues, but cannot open, review or merge a pull request through the permissions it holds. A `read` token cannot push and can review. One caveat: GitHub's merge endpoint asks only for Contents: write, so a `write` token can merge a pull request through the API unless the `main-merge` ruleset is applied. See step 5.2 and the [GitHub suggestions](suggestions/github.md).
+
+### 5.1 Put the App's id and key on the Mac
+
+They stay on the host, outside every repository, where nothing in a sandbox can read them. With your App ID in place of `APP_ID`:
+
+```bash
+mkdir -p ~/.config/agent-app && echo APP_ID > ~/.config/agent-app/app-id
+```
+
+Move the key you downloaded into place and restrict it:
+
+```bash
+mv ~/Downloads/YOUR_APP.private-key.pem ~/.config/agent-app/key.pem && chmod 600 ~/.config/agent-app/key.pem
+```
+
+Expect two files in `~/.config/agent-app/`: `app-id` (one line) and `key.pem` (mode 600). `agentctl run` stops with a message naming these paths if either is missing or empty. To use another directory, set `AGENT_APP_DIR`.
+
+### 5.2 Install the App on your repositories
+
+On the App's page, Install App, choose your account or organization, then "Only select repositories", and pick the repositories you want agents to work on. Install it on single repositories, not on all of them. An organization's repository needs an organization owner to approve; GitHub sends them a request if you are not one.
+
+Each run mints a token for the one repository you run in. A repository without the App installed fails at the first token request, not at the start.
+
+Then ask a repository admin to apply the suggested rulesets (see [GitHub suggestions](suggestions/github.md)). An admin runs:
+
+```bash
+agentctl rulesets OWNER/REPO
+```
+
+Expect `created ruleset 'main'`, `created ruleset 'main-merge'` and `created ruleset 'tags'` (or `updated` on a second run). It needs `gh` signed in as an admin of that repository. Private repositories need a paid GitHub plan for rulesets. This step is optional for setup but the checklist section D tests it, and without `main-merge` a push token can merge a pull request through the API.
+
+## 6. Run `agentctl setup`
+
+Once per Mac:
+
+```bash
+agentctl setup
+```
+
+In order, it:
+
+1. Turns off SSH agent forwarding (`sbx settings set ssh.agentForwardingEnabled false`) and the shared skills store (`sbx settings set skills.defaultMode off`). Both are machine-wide.
+2. Applies the `deny-all` network preset (`sbx policy init deny-all`).
+3. Restarts the sbx daemon.
+4. Allows the hosts in `sandbox/allowlist.txt` for every sandbox on this Mac: source control (GitHub) and the model providers. Package registries are not in that list.
+
+Expect the line `Done. Log in to your harnesses as the sbx documentation describes.` If the App id or key is not in place yet, it also prints a "Next:" line pointing at step 5.1.
+
+If sbx already has a network preset (Docker's "balanced" preset, for example), step 2 fails and says so, because sbx cannot change a preset in place. Resetting **removes every sbx network rule on this Mac**, including rules for sandboxes unrelated to this kit. Write down any you still need, then:
+
+```bash
+AGENT_RESET_POLICY=1 agentctl setup
+```
+
+Setup leaves a marker (`~/.local/state/agent-sandbox-kit/sbx-deny-all`) so a plain re-run skips step 2. The marker is only a convenience: every sandbox start probes the real network (see below), so a changed preset is caught anyway.
+
+The allowlist is machine-wide. Every sandbox on this Mac, including ones you make by hand with `sbx`, gets the hosts in it.
+
+## 7. Log in to your harnesses
+
+Log in as the sbx documentation describes for each harness. At the time of writing:
+
+- Codex: `sbx secret set openai --oauth`, run on the host.
+- Claude Code: `/login`, run inside the sandbox.
+
+Not verified: whether a login made this way is available to a sandbox created later. Each `agentctl run` creates a fresh sandbox, so if it is not, a Claude Code login may be needed on every interactive run, and an unattended run fails at login. Record the method that works.
+
+## 8. Check the Mac
+
+```bash
+agentctl doctor
+```
+
+Run it from inside a repository you intend to use. Expect one line per check, `[  ok]`, `[warn]` or `[FAIL]`. It checks:
+
+- the repository is not under Documents, Desktop, iCloud Drive or CloudStorage
+- the terminal has no Full Disk Access (it tries to list `~/Library/Mail`, `Safari` and `Messages`)
+- a Time Machine destination exists (a warning if not; another backup may exist)
+- `sbx` is installed
+- `claude` and `codex` are not installed on the host (a warning if they are)
+
+Fix every FAIL. A warning about `claude` or `codex` on the host is acceptable only if you never run them there. The exit status is 1 if any check says FAIL.
+
+## 9. First run and first check
+
+From inside a repository that has the App installed:
+
+```bash
+cd ~/dev/REPO && agentctl check
+```
+
+It creates a fresh sandbox, copies the kit's tools in, runs `agentctl doctor --inside` there, and removes the sandbox. Expect one line per check: no private host folder visible, the host repository mounted read-only, no SSH or cloud credential folders, no usable SSH agent, no real GitHub token in the environment, and `https://example.com` blocked. All should say `ok`. Before that, the script probes the network from inside the new sandbox: `https://github.com/` must answer, and `https://example.com/` and `https://registry.npmjs.org/` must not. If one that should be blocked answers, it stops and names the URL.
+
+`agentctl check codex` does the same for Codex, and `agentctl check ollama` for Ollama. The check uses the `read` token.
+
+Then an interactive run. The harness defaults to Claude Code:
+
+```bash
+agentctl run
+```
+
+Expect a line `sandbox ag-... is ready; it is removed when you leave it.` and then the harness. When you leave, the sandbox is removed. Every run is a new sandbox from a fresh clone of the repository; nothing carries over.
+
+Options, all optional and in any order after the harness:
+
+| Option | Effect |
+|---|---|
+| `claude`, `codex`, `ollama` | The harness. Default `claude` |
+| `--read-only` | The `read` token: cannot push, can review pull requests |
+| `--build-network` | Also allow the package registries in `sandbox/allowlist-build.txt` |
+| `--settings FILE` | Use this Claude Code settings file instead of `sandbox/claude-settings.json` |
+| `--label NAME` | A name for the run (a-z, 0-9, `-`; at most 20 characters), part of the sandbox's name |
+| `--prompt TEXT` | Run unattended: the harness gets the prompt and the sandbox is removed when it ends |
+
+An unattended run:
+
+```bash
+agentctl run --prompt "Reply with the single word ok and stop."
+```
+
+Expect `log: <path>` at the end. The log stays on the host under `~/.local/state/agent-sandbox-kit/logs/`. Unattended Claude Code runs `claude -p`, Codex runs `codex exec`, Ollama runs `codex exec --oss`. For Ollama the model is `devstral` unless you set `OLLAMA_MODEL`.
+
+`agentctl run` refuses to start:
+
+- outside a git repository, or in the kit's own repository
+- under `~/Documents`, `~/Desktop` or `~/Library`
+- when the repository has no GitHub `origin`
+- when untracked files that look like secrets are in the repository (names such as `.env*`, `*.pem`, `*.key`, `id_rsa*`, `credentials*`, `.netrc`)
+- when the probe finds the network is not what the kit expects
+
+Clone mode shows the sandbox the whole repository directory read-only, ignored files included, so keep nothing secret in it. To proceed past the secret-name check anyway, set `AGENT_ALLOW_FILES_IN_TREE=1`. To proceed when the probe cannot reach `github.com` from inside, set `AGENT_SKIP_NETWORK_PROBE=1`. Both weaken the boundary; use them knowingly.
+
+If a run is interrupted and a sandbox is left behind, list and remove it:
+
+```bash
+sbx ls
+```
+
+```bash
+sbx rm --force NAME
+```
+
+Now run the [checklist](checklist.md). It is the only way to know the boundary holds on your Mac.
+
+## 10. A Codex-only path
+
+If you use only Codex, you need steps 1 to 6, the Codex login in step 7, and steps 8 and 9 with `codex` as the harness. You can skip the Claude Code parts of the checklist.
+
+```bash
+agentctl check codex
+```
+
+```bash
+agentctl run codex
+```
+
+Claude Code's deny rules (`sandbox/claude-settings.json`) do not apply to Codex. Its limits are the token, the network and the rulesets. `sandbox/codex-config.example.toml` shows settings to copy into `~/.codex/config.toml` inside the sandbox. Check the option names against the current Codex documentation first; they have changed between releases.
+
+## 11. Ollama, later
+
+Ollama runs on the Mac, not in the sandbox, because it needs the GPU. Allow sandboxes to reach it:
+
+```bash
+AGENT_OLLAMA=1 agentctl setup
+```
+
+This adds `localhost:11434` to the sbx network policy. Not verified: whether that is the address a sandbox must use (it may be `host.docker.internal:11434`). Then:
+
+```bash
+agentctl run ollama
+```
+
+Raise Ollama's context window (for example `OLLAMA_CONTEXT_LENGTH=32768`); with the small default an agent silently loses the start of its instructions. Choose a model that fits your memory.
+
+## 12. Upgrade and remove
+
+To upgrade, update your clone of the kit, read the change, and install the new commit:
+
+```bash
+cd ~/dev/agent-sandbox-kit && git pull && ./install.sh
+```
+
+The old version stays installed; `current` moves. Re-run `agentctl setup` if the release notes or the commit message say the machine setup changed, and the [checklist](checklist.md) after any change to the sandbox script, the token profiles or the allowlists. Each run rewrites its token helpers, so they follow the version that runs.
+
+To go back, install the earlier commit again, or run it for one command with `AGENT_SANDBOX_KIT_VERSION=<sha>`.
+
+To remove an old version (they are read-only):
+
+```bash
+chmod -R u+w ~/.local/share/agent-sandbox-kit/versions/<sha> && rm -rf ~/.local/share/agent-sandbox-kit/versions/<sha>
+```
+
+To remove the kit entirely, first remove any sandboxes it left (`sbx ls`), then:
+
+```bash
+chmod -R u+w ~/.local/share/agent-sandbox-kit && rm -rf ~/.local/share/agent-sandbox-kit ~/.local/bin/agentctl ~/.local/state/agent-sandbox-kit
+```
+
+That deletes the logs under `~/.local/state/agent-sandbox-kit/`; keep them first if you want them. `agentctl setup` changed machine-wide `sbx` settings and network rules, and this does not undo them. Review them with the `sbx` commands. Your App, its key in `~/.config/agent-app/` and its installations on GitHub remain until you delete them: uninstall the App on GitHub and delete the key if you stop using it. The rulesets stay on the repositories until an admin removes them.
