@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "deny": [
+      "Edit(.github/**)",
+      "Edit(.claude/**)",
+      "Edit(.codex/**)",
+      "Edit(AGENTS.md)",
+      "Edit(CLAUDE.md)",
+      "Bash(git push --force:*)",
+      "Bash(git push -f:*)",
+      "Bash(git tag:*)",
+      "Bash(gh pr merge:*)",
+      "Bash(gh repo delete:*)",
+      "Bash(gh api --method DELETE:*)"
+    ]
+  }
+}

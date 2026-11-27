@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# The `agentctl` launcher installed by install.sh: runs the installed version that
+# `current` points at. AGENT_SANDBOX_KIT_VERSION=<sha> runs another installed one.
+set -euo pipefail
+
+data="${AGENT_SANDBOX_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/agent-sandbox-kit}"
+if [ -n "${AGENT_SANDBOX_KIT_VERSION:-}" ]; then
+  [[ "$AGENT_SANDBOX_KIT_VERSION" =~ ^[0-9a-f]{40}$ ]] || { echo "agentctl: AGENT_SANDBOX_KIT_VERSION must be a full commit SHA" >&2; exit 1; }
+  dir="$data/versions/$AGENT_SANDBOX_KIT_VERSION"
+else
+  dir="$data/current"
+fi
+[ -f "$dir/tools/run.py" ] || { echo "agentctl: no kit installed at $dir. From a clone of the kit: ./install.sh" >&2; exit 1; }
+exec python3 -I "$dir/tools/run.py" "$@"

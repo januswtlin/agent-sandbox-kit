@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Runs the tools of THIS checkout of the kit: for developing the kit itself.
+# Everyone else uses the launcher that install.sh puts in ~/.local/bin.
+# -I keeps the current directory and PYTHONPATH off the import path (see tools/run.py).
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+exec python3 -I "$root/tools/run.py" "$@"
