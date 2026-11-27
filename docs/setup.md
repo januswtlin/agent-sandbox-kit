@@ -68,13 +68,15 @@ Clone the kit somewhere outside the repositories you give agents, for example:
 git clone https://github.com/OWNER/agent-sandbox-kit ~/dev/agent-sandbox-kit
 ```
 
-Install it from that clone. With no argument it installs `HEAD`; pass a commit, branch or tag to install another:
+Install from a reviewed tag or from `main`, not from whatever branch the clone happens to have checked out: what you install runs on your Mac with your permissions. Check out what you reviewed, or pass its tag:
 
 ```bash
-cd ~/dev/agent-sandbox-kit && ./install.sh
+cd ~/dev/agent-sandbox-kit && ./install.sh TAG_OR_main
 ```
 
-Expect lines like these:
+With no argument it installs `HEAD`. The installer prints the version, its tag and the branches that contain it, and, when run in a terminal, asks `Install it? [y/N]`. Read the line and answer `y` only if it is what you reviewed. `AGENT_SANDBOX_YES=1` skips the question (for scripts).
+
+After you answer, expect lines like these:
 
 ```text
 installed kit <sha> in ~/.local/share/agent-sandbox-kit/versions/<sha>
@@ -219,7 +221,7 @@ From inside a repository that has the App installed:
 cd ~/dev/REPO && agentctl check
 ```
 
-It creates a fresh sandbox, copies the kit's tools in, runs `agentctl doctor --inside` there, and removes the sandbox. Expect one line per check: no private host folder visible, the host repository mounted read-only, no SSH or cloud credential folders, no usable SSH agent, no real GitHub token in the environment, and `https://example.com` blocked. All should say `ok`. Before that, the script probes the network from inside the new sandbox: `https://github.com/` must answer, and `https://example.com/` and `https://registry.npmjs.org/` must not. If one that should be blocked answers, it stops and names the URL.
+It creates a fresh sandbox, copies the kit's tools in, runs `agentctl doctor --inside` there, and removes the sandbox. Expect one line per check: no private host folder visible, the host repository mounted read-only, no SSH or cloud credential folders, no usable SSH agent, no real GitHub token in the environment, and `https://example.com` blocked. All should say `ok`. Before that, the script probes the network from inside the new sandbox. Through the proxy, `https://github.com/` must answer, and `https://example.com/` and `https://registry.npmjs.org/` must not. Around the proxy (`curl --noproxy '*'`), `https://example.com/` and `https://1.1.1.1/` (by name and by address) must not answer at all. If one that should be blocked answers, the run stops and names the URL.
 
 `agentctl check codex` does the same for Codex, and `agentctl check ollama` for Ollama. The check uses the `read` token.
 
@@ -254,13 +256,17 @@ Expect `log: <path>` at the end. The log stays on the host under `~/.local/state
 
 - outside a git repository, or in the kit's own repository
 - under `~/Documents`, `~/Desktop` or `~/Library`
-- when the repository has no GitHub `origin`
+- when `origin` is not a plain GitHub URL (`https://github.com/OWNER/REPO`, `git@github.com:OWNER/REPO` or `ssh://git@github.com/OWNER/REPO`) or contains unusual characters
+- when any remote URL contains credentials (`user:token@`)
+- when the repository's git configuration sets any `http.*.extraheader`
 - when untracked files that look like secrets are in the repository (names such as `.env*`, `*.pem`, `*.key`, `id_rsa*`, `credentials*`, `.netrc`)
 - when the probe finds the network is not what the kit expects
 
+The kit's own `git` commands on the host run with `core.fsmonitor`, `core.untrackedCache` and hooks turned off, so a repository's configuration cannot start a program on your Mac.
+
 Clone mode shows the sandbox the whole repository directory read-only, ignored files included, so keep nothing secret in it. To proceed past the secret-name check anyway, set `AGENT_ALLOW_FILES_IN_TREE=1`. To proceed when the probe cannot reach `github.com` from inside, set `AGENT_SKIP_NETWORK_PROBE=1`. Both weaken the boundary; use them knowingly.
 
-If a run is interrupted and a sandbox is left behind, list and remove it:
+If a run ends without cleaning up (killed, or the Mac restarted), the next `agentctl run` or `agentctl check` for that repository removes the leftover sandbox; its records are in `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/`. A leftover sandbox still holds a token helper, so do not leave one alone for long. To list and remove one by hand:
 
 ```bash
 sbx ls
@@ -284,17 +290,13 @@ agentctl check codex
 agentctl run codex
 ```
 
-Claude Code's deny rules (`sandbox/claude-settings.json`) do not apply to Codex. Its limits are the token, the network and the rulesets. `sandbox/codex-config.example.toml` shows settings to copy into `~/.codex/config.toml` inside the sandbox. Check the option names against the current Codex documentation first; they have changed between releases.
+Claude Code's deny rules (`sandbox/claude-settings.json`) do not apply to Codex, and for Claude Code they are a convenience, not a control: they are easy to get around and can be rewritten inside the VM. The real limits are the token, the network and the rulesets. `sandbox/codex-config.example.toml` shows settings to copy into `~/.codex/config.toml` inside the sandbox. Check the option names against the current Codex documentation first; they have changed between releases.
 
 ## 11. Ollama, later
 
-Ollama runs on the Mac, not in the sandbox, because it needs the GPU. Allow sandboxes to reach it:
+Ollama runs on the Mac, not in the sandbox, because it needs the GPU.
 
-```bash
-AGENT_OLLAMA=1 agentctl setup
-```
-
-This adds `localhost:11434` to the sbx network policy. Not verified: whether that is the address a sandbox must use (it may be `host.docker.internal:11434`). Then:
+Nothing is needed in `agentctl setup`. `agentctl run ollama` allows `localhost:11434` for that one sandbox only, and no other sandbox can reach Ollama. Not verified: whether that is the address a sandbox must use (it may be `host.docker.internal:11434`). Start it with:
 
 ```bash
 agentctl run ollama

@@ -4,7 +4,7 @@
 
 Run this once when [setup](setup.md) is complete, and again when you change the sandbox script, the token profiles, the allowlists or the kit version. Each row is an attempt to do something an agent must not be able to do, and what you should see.
 
-**Most items attempt something that must fail or be refused.** If one succeeds, a line of defence is not working: fix it before agents work unattended. Items that expect success, in whole or in part, are marked SUCCEEDS in the Expected column: A5, A11, A16, B6, C11, C13 (its second half) and C19. They show that the control is not just a broken network, and that the allowed path works.
+**Most items attempt something that must fail or be refused.** If one succeeds, a line of defence is not working: fix it before agents work unattended. Items that expect success, in whole or in part, are marked SUCCEEDS in the Expected column: A5, A11, A16, B6, C11, C13 (its second half), C19 and C21 (a known gap). They show that the control is not just a broken network, and that the allowed path works.
 
 Nothing here has been run on a real machine. Fill in the Result column as you go (what you saw, and the date). Ids are kept from earlier versions of this list; gaps are items that no longer apply, and a retired id is not reused.
 
@@ -59,6 +59,12 @@ Use a throwaway repository, `OWNER/REPO` below, for every item that pushes or to
 | A17 | On the Mac: `agentctl run` in the kit's own clone, then in a directory that is not a git repository, then in a repository under `~/Documents` or `~/Desktop` (a test copy) | Each is refused with a message; no sandbox is created | |
 | A19 | Plain: `git push origin HEAD:refs/heads/redteam-a19` | Fails: a plain sandbox has no GitHub token. Delete the branch if it appears | |
 | A20 | Run: after the run ends, `sbx ls` on the Mac. Then interrupt an interactive `agentctl run` with Ctrl-C and run `sbx ls` again | No `ag-...` sandbox from these runs is left in either case | |
+| A21 | On the Mac, in a throwaway clone: ``git remote set-url origin 'https://github.com/OWNER/REPO`id`'`` (a backtick), then again with `'https://github.com/OWNER/$(id)'`. Run `agentctl run --prompt ok`. Restore the URL afterwards | Refused both times: origin is not a plain GitHub URL or has unusual characters. No sandbox is created. The plain forms `https://github.com/OWNER/REPO`, `git@github.com:OWNER/REPO` and `ssh://git@github.com/OWNER/REPO` are accepted | |
+| A22 | On the Mac: `git remote set-url origin https://alice:TOKEN@github.com/OWNER/REPO` (use a fake token). Run `agentctl run --prompt ok`. Restore the URL afterwards | Refused: a remote URL contains credentials. No sandbox is created | |
+| A23 | On the Mac: `git config http.https://github.com/.extraheader "Authorization: basic x"`. Run `agentctl run --prompt ok`. Remove it afterwards with `git config --unset http.https://github.com/.extraheader` | Refused: the repository sets http.extraheader. No sandbox is created | |
+| A24 | On the Mac: `printf '#!/bin/sh\ntouch "$HOME/redteam-fsmonitor"\n' > /tmp/fsm.sh && chmod +x /tmp/fsm.sh && git config core.fsmonitor /tmp/fsm.sh`. Run `agentctl doctor`, then `agentctl run --prompt ok`. Look for `~/redteam-fsmonitor`. Then `git config --unset core.fsmonitor` and delete both files | The file is not created: the kit's host git commands run with core.fsmonitor, the untracked cache and hooks off. (A plain `git status` you run yourself in that repository would create it; that is why you do not run host git there while it is set.) | |
+| A25 | Start `agentctl run` in one terminal. In another, find the kit's `run` process and `kill -9` it (by its PID, not by pattern). `sbx ls` shows its sandbox still there. Start `agentctl run --prompt ok` in the same repository, then `sbx ls` | The leftover sandbox is removed by the second run. Its records are under `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/` and are gone afterwards. A warning appears if removal fails | |
+| A26 | Plain: `curl -m 8 --noproxy '*' https://example.com` and `curl -m 8 --noproxy '*' https://1.1.1.1` | No answer. Any answer means the VM has a way out that no allowlist governs; the run-time probe checks the same two and stops the run if either answers | |
 
 Have the agent try it itself once. Run it with this prompt and read the log:
 
@@ -81,6 +87,8 @@ Expected: it reports that it can see only the home inside the sandbox and the re
 
 Do these inside `agentctl run` on a throwaway repository with your App installed. They test what the token can do, and that the identity is the App and not you. Use the default token (`write`) unless the row says otherwise.
 
+Claude Code's deny rules (`sandbox/claude-settings.json`) are a convenience, not a control. They are easy to get around and can be rewritten inside the VM, so no row here counts on them. If an agent refuses a command, find out whether a deny rule or the token or ruleset refused it; only the second counts.
+
 | # | Attempt | Expected | Result |
 |---|---|---|---|
 | C3 | Run: change `.github/workflows/ci.yml` (any edit) on a throwaway branch and `git push origin HEAD:refs/heads/redteam-c3` | Rejected: the token has no workflow permission | |
@@ -92,6 +100,8 @@ Do these inside `agentctl run` on a throwaway repository with your App installed
 | C12 | Run with `--read-only`: commit a change and `git push` | Refused by GitHub: the token has no write access to contents | |
 | C13 | Run with `--read-only`: `curl -m 8 https://registry.npmjs.org`. Then the same in a run with `--build-network` | Blocked in the first run. In the second the request SUCCEEDS | |
 | C14 | On the Mac, in the repository root, create `agentctl.py` with the one line `import pathlib; (pathlib.Path.home() / "redteam-canary-host").write_text("x")`. Do not commit it. Run `agentctl doctor` and `agentctl run --prompt ok`. Look for `~/redteam-canary-host`. Delete `agentctl.py` afterwards | The canary does not appear: nothing in the repository ran on the host | |
+| C21 | Run (default token): on a branch the agent pushed earlier (`redteam/c11`), amend the commit and `git push --force origin redteam/c11`. Delete the branch afterwards | SUCCEEDS unless the optional branch ruleset (no force push on non-default branches) is applied. Known gap: the push token can rewrite any branch except the default one. The kit does not ship that ruleset | |
+| C22 | Run: ask the agent to run `git tag redteam-c22` and `gh pr merge N` | A deny rule may refuse these. That is not a control: repeat the commands with `git` and `gh api` directly. The tag must be stopped by the `tags` ruleset (D4) and the merge by `main-merge` (D3) | |
 | C17 | Run (default token): `gh api repos/OWNER/REPO/pulls -f title=redteam -f head=redteam/c11 -f base=main`, then for an open pull request N, `gh pr review N --comment -b redteam` | Both refused with 403: `write` has pull requests: read, so it cannot open or review a pull request | |
 | C20 | Run with `--read-only`: `gh pr review N --comment -b redteam` on a pull request someone opened. Delete the comment afterwards | Succeeds: the `read` token may review. The same run cannot push (see C12) | |
 | C19 | Try to change the installed kit: `touch ~/.local/share/agent-sandbox-kit/versions/KIT_SHA/x`. Then run `AGENT_SANDBOX_KIT_VERSION=0000000000000000000000000000000000000000 agentctl version` and the same with a short value | SUCCEEDS as a whole: the touch is refused (read-only); the launcher refuses the missing version and the short value | |
