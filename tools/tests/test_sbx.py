@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FAKE_SBX = r"""#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$SBX_LOG"
 case "$1" in
-  ls) exit 0 ;;
+  ls) [ -n "${SBX_LIST:-}" ] && printf '%s\n' $SBX_LIST; exit 0 ;;
   exec)
     url=""; direct=0
     for arg in "$@"; do case "$arg" in https://*) url="$arg" ;; direct) direct=1 ;; esac; done
@@ -106,17 +106,21 @@ class SbxTests(unittest.TestCase):
         created = next(c for c in calls if c.startswith("create")).split("--name ")[1].split()[0]
         self.assertEqual([c for c in calls if c.startswith("rm")], [f"rm --force {created}"])
 
-    def test_a_sandbox_left_by_a_dead_run_is_removed_by_the_next_and_a_live_ones_is_not(self):
+    def test_leftovers_are_reported_not_removed_and_clean_removes_only_those_that_exist(self):
         logs = self.tmp / "state/agent-sandbox-kit/logs/o/r"
         logs.mkdir(parents=True)
-        (logs / "run.dead01").write_text("ag-left-behind\n")
-        (logs / "run.dead01.pid").write_text("999999\n")
-        (logs / "run.live01").write_text("ag-still-running\n")
-        (logs / "run.live01.pid").write_text(f"{os.getpid()}\n")
-        _, calls = self.agentctl("run", "--prompt", "x")
-        self.assertIn("rm --force ag-left-behind", calls)
-        self.assertNotIn("rm --force ag-still-running", calls)
-        self.assertFalse((logs / "run.dead01").exists())
+        (logs / "run.aaaaaa").write_text("ag-left-behind\n")
+        (logs / "run.bbbbbb").write_text("ag-already-gone\n")
+        (logs / "run.cccccc").write_text("")  # a run that never got a name
+        run, calls = self.agentctl("run", "--prompt", "x")
+        self.assertIn("ag-left-behind", run.stderr)
+        self.assertIn("agentctl clean", run.stderr)
+        self.assertNotIn("rm --force ag-left-behind", calls)  # a run never removes another's sandbox
+        self.log.unlink()
+        run, calls = self.agentctl("clean", SBX_LIST="ag-left-behind other")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual([c for c in calls if c.startswith("rm")], ["rm --force ag-left-behind"])
+        self.assertEqual(sorted(p.name for p in logs.glob("run.*")), [])
 
     def test_repositories_whose_names_differ_only_around_a_dash_get_different_helpers(self):
         subprocess.run(["git", "-C", str(self.repo), "remote", "set-url", "origin", "https://github.com/acme-web/app.git"], check=True)
@@ -147,10 +151,30 @@ class SbxTests(unittest.TestCase):
             self.assertNotIn("create", self.verbs(calls), url)
 
     def test_credentials_in_the_git_configuration_stop_the_run(self):
-        subprocess.run(["git", "-C", str(self.repo), "config", "http.https://github.com/.extraheader", "AUTHORIZATION: x"], check=True)
-        run, calls = self.agentctl("run", "--prompt", "x")
-        self.assertNotEqual(run.returncode, 0)
-        self.assertNotIn("run", self.verbs(calls))
+        for key, value in [("http.https://github.com/.extraheader", "AUTHORIZATION: x"),
+                           ("url.https://ghp_x@github.com/.insteadOf", "https://github.com/"),
+                           ("credential.helper", "!f() { echo password=ghp_x; }; f"),
+                           ("remote.origin.pushurl", "ghp_x@github.com:o/r.git")]:
+            subprocess.run(["git", "-C", str(self.repo), "config", key, value], check=True)
+            run, calls = self.agentctl("run", "--prompt", "x")
+            self.assertNotEqual(run.returncode, 0, key)
+            self.assertNotIn("run", self.verbs(calls), key)
+            subprocess.run(["git", "-C", str(self.repo), "config", "--unset", key], check=True)
+
+    def test_an_ssh_origin_beside_another_remote_is_fine(self):
+        subprocess.run(["git", "-C", str(self.repo), "remote", "set-url", "origin", "git@github.com:o/r.git"], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "remote", "add", "mirror", "https://example.org/o/r.git"], check=True)
+        run, _ = self.agentctl("run", "--prompt", "x")
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_your_global_git_configuration_is_not_held_against_the_repository(self):
+        (self.tmp / ".gitconfig").write_text('[http "https://github.com/"]\n\textraheader = AUTHORIZATION: x\n')
+        run, _ = self.agentctl("run", "--prompt", "x")
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_a_refusal_from_whatever_answers_in_the_proxys_place_is_not_an_escape(self):
+        run, _ = self.agentctl("run", "--prompt", "x", SBX_DIRECT="HTTP 403")
+        self.assertEqual(run.returncode, 0, run.stderr)
 
     def test_a_vm_that_reaches_the_internet_around_the_proxy_is_not_used(self):
         run, calls = self.agentctl("run", "--prompt", "x", SBX_DIRECT="HTTP 200")

@@ -50,7 +50,7 @@
 | 每次啟動時的網路探測，經過 proxy 與繞過 proxy 各一次（`curl --noproxy`，以名稱和以 IP 位址） | 比你以為的更開放的 sandbox（缺少 preset、全機規則、離開 VM 的直接通路）：任何繞過 proxy 的回應都會讓這次執行停止 | origin 自己的 403 或 5xx，它看起來和 proxy 的拒絕一樣。經由允許的 host 送出的資料。 |
 | 執行前檢查 origin 與 git config | origin 不是單純的 GitHub URL、URL 內含認證資訊，或 repo 的 git config 中有 `http.*extraheader`；上述每一種都會透過掛載的 `.git/` 把你的認證資訊交給 agent | 存放在 repo 其他地方的認證資訊。 |
 | host 上的 git 在關閉 `core.fsmonitor`、untracked cache 和 hook 的情況下執行；repo 名稱以資料的形式傳給 token helper | repo 自己的設定在 Mac 上啟動程式 | |
-| 清除殘留 | 被終止的執行或重新啟動的 Mac 會留下一筆記錄；該 repo 的下一次執行會移除舊的 sandbox，它仍持有一個其 helper 可以產生 token 的 secret | 在該 repo 下一次執行之前的殘留。 |
+| 回報殘留 | 被終止的執行或重新啟動的 Mac 會留下一筆記錄；該 repo 的下一次執行會列出舊的 sandbox（它仍持有一個其 helper 可以產生 token 的 secret），由 `agentctl clean` 移除 | 在你執行 `agentctl clean` 之前的殘留。沒有任何東西會自動移除它，因為只有你知道是否還有執行正在進行 |
 | VM 內沒有認證資訊；由 proxy 注入 token | 竊取長期有效的認證資訊；使用 SSH 金鑰或你自己的登入 | token 在它那一小時內、在其權限範圍內被濫用。 |
 | 關閉 SSH agent 轉送、關閉共用 skill | 透過 host 使用你的金鑰；從其他情境拾取 skill | |
 | 一小時的 token、單一 repo、兩種 profile | 碰到其他 repo；從 `--read-only` 執行 push；從 `write` 執行開啟或 merge pull request | 以路徑為單位的限制（GitHub 沒有）。除非套用 `main-merge` ruleset，否則無法擋住透過 API merge。 |
@@ -112,7 +112,7 @@
 | 15 | 雲端 agent session 使用你的個人 GitHub 帳號 | 這個 kit 中沒有 | 見第 8 節 |
 | 16 | push 上去的 branch 帶著 repo 的 secret 和 `GITHUB_TOKEN` 執行既有的 `on: push` workflow | kit 中沒有：token 無法編輯 workflow，但可以 push 一個會觸發它們的 branch | 把 secret 放在僅限預設 branch 的 environment 中，絕不要放成 push workflow 可以取用的 repo secret |
 | 17 | 每個允許的 host 都是一條出路：github.com（帶著 agent 自己帶的認證資訊）、claude.ai、chatgpt.com | 簡短的允許清單 | 探測看不到這一點。任何到達允許 host 的東西都離開了 Mac |
-| 18 | 執行途中被終止或 Mac 重新啟動 | 在建立 sandbox 之前先寫入一筆記錄；該 repo 的下一次執行會移除殘留 | 殘留會存在到那時為止 |
+| 18 | 執行途中被終止或 Mac 重新啟動 | 在建立 sandbox 之前先寫入一筆記錄；該 repo 的下一次執行會回報殘留，由 `agentctl clean` 移除 | 殘留會存在到你清除為止 |
 
 ## 8. 雲端 session 是例外
 

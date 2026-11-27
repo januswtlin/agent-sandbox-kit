@@ -257,8 +257,8 @@ Expect `log: <path>` at the end. The log stays on the host under `~/.local/state
 - outside a git repository, or in the kit's own repository
 - under `~/Documents`, `~/Desktop` or `~/Library`
 - when `origin` is not a plain GitHub URL (`https://github.com/OWNER/REPO`, `git@github.com:OWNER/REPO` or `ssh://git@github.com/OWNER/REPO`) or contains unusual characters
-- when any remote URL contains credentials (`user:token@`)
-- when the repository's git configuration sets any `http.*.extraheader`
+- when any remote URL carries a user or token (`https://user:token@…`, or `token@github.com:…`; the normal SSH form `git@github.com:OWNER/REPO` is fine)
+- when the repository's own git configuration (`.git/config` and what it includes; your global configuration is not checked, the sandbox cannot see it) sets any `credential.*`, any `http.*.extraheader`, or a `url.*.insteadOf` with a user in it
 - when untracked files that look like secrets are in the repository (names such as `.env*`, `*.pem`, `*.key`, `id_rsa*`, `credentials*`, `.netrc`)
 - when the probe finds the network is not what the kit expects
 
@@ -266,7 +266,7 @@ The kit's own `git` commands on the host run with `core.fsmonitor`, `core.untrac
 
 Clone mode shows the sandbox the whole repository directory read-only, ignored files included, so keep nothing secret in it. To proceed past the secret-name check anyway, set `AGENT_ALLOW_FILES_IN_TREE=1`. To proceed when the probe cannot reach `github.com` from inside, set `AGENT_SKIP_NETWORK_PROBE=1`. Both weaken the boundary; use them knowingly.
 
-If a run ends without cleaning up (killed, or the Mac restarted), the next `agentctl run` or `agentctl check` for that repository removes the leftover sandbox; its records are in `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/`. A leftover sandbox still holds a token helper, so do not leave one alone for long. To list and remove one by hand:
+If a run ends without cleaning up (killed, or the Mac restarted), its sandbox stays. The next `agentctl run` or `agentctl check` for that repository lists it and tells you to run `agentctl clean`; it does not remove it by itself, because only you know whether another run of that repository is still going. When none is, run `agentctl clean` in the repository: it removes the sandboxes its records name and forgets the records. The records are in `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/`. A leftover sandbox still holds a token helper, so do not leave one alone for long. To list and remove one by hand:
 
 ```bash
 sbx ls

@@ -27,7 +27,7 @@ branches="$(git -C "$src" branch -a --contains "$sha" --format='%(refname:short)
 echo "kit $sha ($where), on: ${branches:-no branch}"
 if [ -t 0 ] && [ "${AGENT_SANDBOX_YES:-0}" != "1" ]; then
   printf 'Install it? [y/N] '
-  read -r answer
+  read -r answer || answer=""
   case "$answer" in y|Y|yes) ;; *) echo "not installed"; exit 1 ;; esac
 fi
 

@@ -257,8 +257,8 @@ agentctl run --prompt "Reply with the single word ok and stop."
 - 在 git repo 之外，或在 kit 自己的 repo 中
 - 在 `~/Documents`、`~/Desktop` 或 `~/Library` 底下
 - `origin` 不是單純的 GitHub URL（`https://github.com/OWNER/REPO`、`git@github.com:OWNER/REPO` 或 `ssh://git@github.com/OWNER/REPO`），或含有不尋常的字元
-- 任何 remote URL 含有憑證（`user:token@`）
-- repo 的 git 設定中設有任何 `http.*.extraheader`
+- 任何 remote URL 帶有使用者或 token（`https://user:token@…`，或 `token@github.com:…`；一般的 SSH 形式 `git@github.com:OWNER/REPO` 沒有問題）
+- repo 自己的 git 設定（`.git/config` 及其 include 的檔案；不檢查你的全域設定，sandbox 看不到它）設有任何 `credential.*`、任何 `http.*.extraheader`，或帶有使用者的 `url.*.insteadOf`
 - repo 中有看起來像機密的未追蹤檔案（名稱如 `.env*`、`*.pem`、`*.key`、`id_rsa*`、`credentials*`、`.netrc`）
 - 探測發現網路與 kit 預期的不同
 
@@ -266,7 +266,7 @@ kit 自己在主機上的 `git` 指令，執行時會關閉 `core.fsmonitor`、`
 
 clone 模式會讓 sandbox 以唯讀方式看到整個 repo 目錄，包括被忽略的檔案，所以不要在其中放任何機密。若仍要略過機密名稱檢查，請設定 `AGENT_ALLOW_FILES_IN_TREE=1`。若要在探測無法從內部連到 `github.com` 時繼續，請設定 `AGENT_SKIP_NETWORK_PROBE=1`。兩者都會削弱邊界；請在明知後果的情況下使用。
 
-若某次執行結束時沒有清理（被中止，或 Mac 重新啟動），該 repo 下一次的 `agentctl run` 或 `agentctl check` 會移除遺留的 sandbox；它的紀錄在 `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/`。遺留的 sandbox 仍持有 token helper，所以不要讓它被放著太久。若要手動列出並移除：
+若某次執行結束時沒有清理（被中止，或 Mac 重新啟動），它的 sandbox 會留著。該 repo 下一次的 `agentctl run` 或 `agentctl check` 會列出它，並提示你執行 `agentctl clean`；它不會自行移除，因為只有你知道這個 repo 是否還有其他執行正在進行。確定沒有時，在該 repo 中執行 `agentctl clean`：它會移除紀錄所指的 sandbox，並清掉這些紀錄。紀錄在 `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/`。遺留的 sandbox 仍持有 token helper，所以不要讓它被放著太久。若要手動列出並移除：
 
 ```bash
 sbx ls

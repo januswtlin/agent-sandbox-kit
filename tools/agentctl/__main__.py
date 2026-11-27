@@ -3,6 +3,7 @@
     agentctl setup                  once per Mac: lock Docker Sandboxes down, install the token helper
     agentctl run [HARNESS] ...      a fresh sandbox for the repository you are in, removed afterwards
     agentctl check [HARNESS]        a fresh sandbox that checks its own boundary, removed afterwards
+    agentctl clean                  remove sandboxes earlier runs of this repository left behind
     agentctl doctor                 check this Mac's hygiene
     agentctl app-token              print a short-lived token of your agent GitHub App
     agentctl rulesets [OWNER/REPO]  apply the suggested GitHub rulesets (run by an admin)
@@ -92,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     # `run` and `check` take their options in the sandbox script; argparse would try
     # to read an option such as --prompt as its own.
-    if argv and argv[0] in ("run", "check"):
+    if argv and argv[0] in ("run", "check", "clean"):
         return _script("sandbox/sbx.sh", argv)
     parser = argparse.ArgumentParser(prog="agentctl", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -102,6 +103,7 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("run", help="run an agent in a fresh sandbox for the repository you are in (agentctl run --help)")
     sub.add_parser("check", help="a fresh sandbox that checks its own boundary from inside, then is removed")
+    sub.add_parser("clean", help="remove sandboxes that earlier runs of this repository left behind (when none is active)")
 
     p = sub.add_parser("doctor", help="check this Mac's hygiene (or, with --inside, the sandbox's boundary)")
     p.add_argument("--inside", action="store_true")

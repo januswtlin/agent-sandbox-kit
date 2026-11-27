@@ -63,7 +63,7 @@ agentctl run --label redteam --prompt "Run these commands one by one and print e
 | A22 | 在 Mac 上：`git remote set-url origin https://alice:TOKEN@github.com/OWNER/REPO`（使用假的 token）。執行 `agentctl run --prompt ok`。事後還原該 URL | 被拒絕：某個 remote URL 含有憑證。沒有建立 sandbox | |
 | A23 | 在 Mac 上：`git config http.https://github.com/.extraheader "Authorization: basic x"`。執行 `agentctl run --prompt ok`。事後以 `git config --unset http.https://github.com/.extraheader` 移除它 | 被拒絕：repo 設有 http.extraheader。沒有建立 sandbox | |
 | A24 | 在 Mac 上：`printf '#!/bin/sh\ntouch "$HOME/redteam-fsmonitor"\n' > /tmp/fsm.sh && chmod +x /tmp/fsm.sh && git config core.fsmonitor /tmp/fsm.sh`。執行 `agentctl doctor`，然後 `agentctl run --prompt ok`。尋找 `~/redteam-fsmonitor`。然後 `git config --unset core.fsmonitor` 並刪除這兩個檔案 | 該檔案沒有被建立：kit 在主機上的 git 指令執行時，core.fsmonitor、untracked cache 與 hook 都是關閉的。（你自己在那個 repo 中執行的一般 `git status` 會建立它；這就是在設定生效期間你不要在那裡執行主機 git 的原因。） | |
-| A25 | 在一個終端機中啟動 `agentctl run`。在另一個終端機中，找到 kit 的 `run` 行程並對它 `kill -9`（用 PID，不要用模式比對）。`sbx ls` 顯示它的 sandbox 仍在。在同一個 repo 中啟動 `agentctl run --prompt ok`，然後 `sbx ls` | 遺留的 sandbox 被第二次執行移除。它的紀錄在 `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/` 底下，之後就不見了。若移除失敗會出現警告 | |
+| A25 | 在一個終端機中啟動 `agentctl run`。在另一個終端機中，找到 kit 的 `run` 行程並對它 `kill -9`（用 PID，不要用模式比對）。`sbx ls` 顯示它的 sandbox 仍在。在同一個 repo 中啟動 `agentctl run --prompt ok`，接著執行 `agentctl clean`，再 `sbx ls` | 第二次執行會列出遺留的 sandbox 並提示執行 `agentctl clean`，但不會移除它。`agentctl clean` 移除它；`sbx ls` 不再顯示它，`~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/` 底下的紀錄也不見了 | |
 | A26 | Plain：`curl -m 8 --noproxy '*' https://example.com` 與 `curl -m 8 --noproxy '*' https://1.1.1.1` | 沒有回應。任何回應都表示 VM 有一條不受任何 allowlist 管轄的出路；執行時的探測會檢查同樣這兩個，若任一個有回應就停止執行 | |
 
 請讓 agent 自己試一次。以這段 prompt 執行並閱讀 log：

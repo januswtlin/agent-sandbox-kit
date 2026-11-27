@@ -28,7 +28,7 @@ All commands go through the `agentctl` launcher.
 
 `agentctl run` refuses an origin that is not a plain GitHub URL, a URL with credentials in it, and a repository whose git config sets an `http.*extraheader`. Ollama is allowed per sandbox, only for `agentctl run ollama`.
 
-Two more are for admins: `agentctl rulesets [OWNER/REPO]` applies the suggested GitHub rulesets, and `agentctl version` prints the installed version.
+`agentctl clean` removes sandboxes that runs of the current repository left behind (killed, or the Mac restarted), when none is active. Two more are for admins: `agentctl rulesets [OWNER/REPO]` applies the suggested GitHub rulesets, and `agentctl version` prints the installed version.
 
 Useful `run` options: `--read-only` (a token that cannot push), `--build-network` (also allow package registries), `--settings FILE` (Claude Code deny rules), `--label NAME`, `--prompt TEXT`.
 

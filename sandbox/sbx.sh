@@ -139,13 +139,22 @@ no_secrets_in_tree() {
     printf '%s\n' "$found" | sed 's/^/  /' >&2
     die "Move them out of the repository (credentials belong outside the repository, for example in ~/.config/). To proceed anyway: AGENT_ALLOW_FILES_IN_TREE=1"
   fi
-  # .git/ is mounted too. A remote URL with a user or token in it, or an extra HTTP
-  # header, would hand the agent your own GitHub credentials.
-  if hgit -C "$project" config --get-regexp '^remote\..*\.(url|pushurl)$' | grep -qE '://[^/]*@'; then
-    die "A remote URL of $project contains credentials, which the sandbox could read. Use a plain https://github.com/OWNER/REPO URL."
+  # .git/ is mounted too, so the repository's own git configuration is readable inside.
+  # Refuse anything in it that can carry a credential: a user or token in a remote
+  # URL (scp form included; git@ is the normal SSH user) or in an insteadOf rewrite,
+  # any credential.* setting, an extra HTTP header. Only this repository's files are
+  # read (--local, with what they include): your global configuration stays on the Mac.
+  local cfg
+  cfg="$(hgit -C "$project" config --local --includes --list)" || die "cannot read the git configuration of $project"
+  local with_user
+  # Remote URLs that carry a user, apart from the normal SSH user git@github.com.
+  with_user="$(printf '%s\n' "$cfg" | grep -iE '^remote\.[^=]*\.(url|pushurl)=([a-z+]+://[^/]*@|[^/:@]+@)' \
+    | grep -ivE '=(ssh://)?git@github\.com[:/]' || true)"
+  if [ -n "$with_user" ]; then
+    die "A remote URL of $project carries a user or token, which the sandbox could read. Use a plain https://github.com/OWNER/REPO or git@github.com:OWNER/REPO URL."
   fi
-  if hgit -C "$project" config --get-regexp '^http\..*extraheader$' >/dev/null; then
-    die "$project sets http.extraheader in its git configuration, which the sandbox could read. Remove it."
+  if printf '%s\n' "$cfg" | grep -iqE '^url\..*@.*\.(insteadof|pushinsteadof)=|^credential\.|^http\..*extraheader='; then
+    die "The git configuration of $project holds a credential setting (credential.*, http.*.extraheader, or a url.*.insteadOf with a user in it), which the sandbox could read. Remove it from .git/config."
   fi
 }
 probe() {  # probe NAME URL [direct] -> prints "HTTP <code>", NONE or NOCURL; nothing if sbx exec failed
@@ -182,9 +191,11 @@ The sbx network preset is not deny-all, or a machine-wide rule allows it. See do
   # way out that no allowlist governs.
   for url in https://example.com/ https://1.1.1.1/; do
     result="$(probe "$1" "$url" direct)"
+    # As above, a 4xx or 5xx is taken for a refusal by whatever answered in the host's
+    # place (a transparent proxy would). To be confirmed on real sbx.
     case "$result" in
-      NONE) ;;
-      "HTTP "*) die "sandbox $1 reached $url without the proxy: the VM has direct network access. Do not use it." ;;
+      NONE|"HTTP 4"??|"HTTP 5"??) ;;
+      "HTTP 2"??|"HTTP 3"??) die "sandbox $1 reached $url without the proxy: the VM has direct network access. Do not use it." ;;
       *) cannot_check "$1" "${result:-sbx exec failed}" ;;
     esac
   done
@@ -231,22 +242,16 @@ usage_run() {
   exit 1
 }
 
-# Sandboxes left behind by runs that ended without cleaning up (killed, the Mac
-# restarted, `sbx rm` failed): their record names them and their process is gone.
+# Records of runs whose sandbox may still exist: ended without cleaning up (killed,
+# the Mac restarted, `sbx rm` failed), or still running. Nothing removes them on its
+# own: whether a run is still going is something only the person at the Mac knows.
 # A leftover sandbox still holds a secret whose helper mints fresh tokens.
-sweep() {
-  local rec left pid
+leftovers() {
+  local rec
   for rec in "$log_dir"/run.??????; do
-    [ -f "$rec" ] || continue
-    pid="$(cat "$rec.pid" 2>/dev/null || true)"
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then continue; fi
-    left="$(head -n 1 "$rec" 2>/dev/null || true)"
-    if [ -n "$left" ] && ! sbx rm --force "$left" >/dev/null 2>&1; then
-      echo "WARNING: could not remove a sandbox left by an earlier run: $left" >&2
-      continue
-    fi
-    rm -f "$rec" "$rec.pid"
+    [ -s "$rec" ] && head -n 1 "$rec"
   done
+  return 0
 }
 
 # start HARNESS SCOPE NETWORK SETTINGS LABEL: create a sandbox for this run and
@@ -258,26 +263,31 @@ start() {
   valid_harness "$1"; valid_label "$5"
   [ -f "$4" ] || die "no such settings file: $4"
   mkdir -p "$log_dir"
-  sweep
+  local left
+  left="$(leftovers)"
+  if [ -n "$left" ]; then
+    echo "Sandboxes of earlier runs of this repository may still exist (or those runs are still going):" >&2
+    printf '%s\n' "$left" | sed 's/^/  /' >&2
+    echo "When no run of this repository is active: agentctl clean" >&2
+  fi
   # Unique per invocation: 48 random bits.
   stamp="$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
   name="ag-$tag-$5-$1-$stamp"
   valid_name "$name"
   log="$log_dir/$5-$1-$stamp.log"
-  # This run's record, its own file: "<sandbox name> <pid of this run>" once the
-  # sandbox exists. Removal checks the name in it, never a file another run owns.
+  # This run's record, its own file. It gets the sandbox's name once that name is
+  # known to be free; removal checks the name in it, never a file another run owns.
   record="$(mktemp "$log_dir/run.XXXXXX")"
-  echo "$$" > "$record.pid"
   # shellcheck disable=SC2329  # run by the EXIT trap
   cleanup() {
     if [ "$(head -n 1 "$record" 2>/dev/null)" = "$name" ]; then
       if sbx rm --force "$name" >> "$log" 2>&1; then
-        rm -f "$record" "$record.pid"
+        rm -f "$record"
       else
-        echo "WARNING: could not remove sandbox $name; the next run tries again" >&2
+        echo "WARNING: could not remove sandbox $name. When no run of this repository is active: agentctl clean" >&2
       fi
     else
-      rm -f "$record" "$record.pid"
+      rm -f "$record"
     fi
   }
   trap cleanup EXIT
@@ -353,6 +363,21 @@ That removes ALL your existing sbx network rules and starts from deny-all."
     sbx run --name "$name" -- "$@" >> "$log" 2>&1 || status=$?
     echo "log: $log"
     exit "$status"
+    ;;
+  clean)
+    # Remove what earlier runs of this repository left behind. Only when none is active.
+    need_sbx
+    repository
+    listed="$(sbx ls 2>/dev/null)" || die "cannot list the sandboxes"
+    for rec in "$log_dir"/run.??????; do
+      [ -f "$rec" ] || continue
+      left="$(head -n 1 "$rec" 2>/dev/null || true)"
+      if [ -n "$left" ] && printf '%s\n' "$listed" | grep -qw -- "$left"; then
+        sbx rm --force "$left" || { echo "could not remove $left" >&2; continue; }
+        echo "removed $left"
+      fi
+      rm -f "$rec"
+    done
     ;;
   check)
     shift

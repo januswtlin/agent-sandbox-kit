@@ -50,7 +50,7 @@ The crossings between zones are what the controls guard:
 | Network probe at every start, through the proxy and around it (`curl --noproxy`, by name and by IP address) | A sandbox that is more open than you think (a missing preset, a machine-wide rule, a direct way out of the VM): any answer around the proxy stops the run | An origin's own 403 or 5xx, which looks the same as the proxy's refusal. Data sent through an allowed host. |
 | Origin and git config checks before a run | An origin that is not a plain GitHub URL, a URL with credentials in it, or an `http.*extraheader` in the repository's git config; each would hand the agent your credentials through the mounted `.git/` | Credentials stored elsewhere in the repository. |
 | Host git runs with `core.fsmonitor`, untracked cache and hooks off; the repository name reaches the token helper as data | The repository's own configuration starting a program on the Mac | |
-| Leftover cleanup | A run killed or a Mac restarted leaves a record; the next run for that repository removes the old sandbox, which still holds a secret whose helper mints tokens | A leftover until the next run in that repository. |
+| Leftover reporting | A run killed or a Mac restarted leaves a record; the next run for that repository lists the old sandbox, which still holds a secret whose helper mints tokens, and `agentctl clean` removes it | A leftover until you run `agentctl clean`. Nothing removes one on its own, because only you know whether a run is still going |
 | No credential in the VM; proxy-injected token | Stealing a long-lived credential; using SSH keys or your own login | Misuse of the token during its hour, within its permissions. |
 | SSH agent forwarding off, shared skills off | Using your keys through the host; picking up a skill from another context | |
 | One-hour token, one repository, two profiles | Touching other repositories; pushing from a `--read-only` run; opening or merging pull requests from a `write` run | Per-path limits (GitHub has none). Merging via the API unless the `main-merge` ruleset is applied. |
@@ -112,7 +112,7 @@ A `write` token can still merge a pull request through the API on GitHub's curre
 | 15 | A cloud agent session uses your personal GitHub account | None in this kit | See section 8 |
 | 16 | A pushed branch runs an existing `on: push` workflow with the repository's secrets and `GITHUB_TOKEN` | None in the kit: the token cannot edit workflows, but it can push a branch that triggers them | Keep secrets in environments limited to the default branch, never as repository secrets reachable from push workflows |
 | 17 | Every allowed host is a way out: github.com with a credential the agent brings, claude.ai, chatgpt.com | The short allowlist | The probes cannot see this. Whatever reaches an allowed host leaves the Mac |
-| 18 | A run is killed or the Mac restarts mid-run | A record is written before the sandbox is created; the next run for that repository removes the leftover | The leftover lives until then |
+| 18 | A run is killed or the Mac restarts mid-run | A record is written before the sandbox is created; the next run for that repository reports the leftover and `agentctl clean` removes it | The leftover lives until you clean it |
 
 ## 8. Cloud sessions are the exception
 
