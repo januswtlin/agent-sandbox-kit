@@ -26,6 +26,8 @@ All commands go through the `agentctl` launcher.
 | `agentctl check [HARNESS]` | Starts a fresh sandbox, runs the boundary checks from inside it, removes it. |
 | `agentctl doctor` | Checks this Mac's hygiene: repository location, Full Disk Access, backup, Docker Sandboxes installed, agent CLIs on the host. |
 
+`agentctl run` refuses an origin that is not a plain GitHub URL, a URL with credentials in it, and a repository whose git config sets an `http.*extraheader`. Ollama is allowed per sandbox, only for `agentctl run ollama`.
+
 Two more are for admins: `agentctl rulesets [OWNER/REPO]` applies the suggested GitHub rulesets, and `agentctl version` prints the installed version.
 
 Useful `run` options: `--read-only` (a token that cannot push), `--build-network` (also allow package registries), `--settings FILE` (Claude Code deny rules), `--label NAME`, `--prompt TEXT`.
@@ -38,7 +40,7 @@ From a clone of this repository:
 ./install.sh
 ```
 
-This installs a version by commit SHA under `~/.local/share/agent-sandbox-kit/versions/`, read-only, and puts the `agentctl` launcher in `~/.local/bin`. Then, once per Mac:
+This installs a version by commit SHA under `~/.local/share/agent-sandbox-kit/versions/`, read-only, and puts the `agentctl` launcher in `~/.local/bin`. In a terminal it first shows the version and the branches that contain it, and asks before installing (`AGENT_SANDBOX_YES=1` skips the question). Then, once per Mac:
 
 ```bash
 agentctl setup

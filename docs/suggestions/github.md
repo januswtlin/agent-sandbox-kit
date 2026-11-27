@@ -53,8 +53,14 @@ Consequence of `main-merge`: only admins can merge, whoever opens the pull reque
 - Keep Actions' default workflow token read-only (Settings, Actions, General). Agents cannot change this setting, but a person should have set it.
 - Turn on secret scanning and push protection if your plan offers them. They are a second chance after rule 4 in [agents-md.md](agents-md.md) fails.
 
+## A ruleset for other branches (not shipped)
+
+The kit does not ship this one. If agents work beside people's branches, add a branch ruleset over all branches except a prefix your agents use, for example `agent/**`. Include `~ALL`, exclude `agent/**`, and add the `deletion` and `non_fast_forward` rules, with admins as the only bypass. Then a person's branch cannot be deleted or rewritten by a push token, and agent branches stay free to rewrite. Tell agents to push only to `agent/...` branches ([agents-md.md](agents-md.md)). Untested.
+
 ## What rulesets cannot do
 
+- The shipped rulesets protect only the default branch and tags. The agent can force-push or delete any other branch, a person's pull request branch included.
+- A branch the agent pushes runs any existing `on: push` workflow with the repository's secrets and `GITHUB_TOKEN`. Keep secrets in environments limited to the default branch, never as repository secrets reachable from push workflows.
 - They are per repository, not per path. A token that can push can push to any branch that no ruleset covers, and can delete or overwrite such a branch. The kit does not add a ruleset for every branch pattern; add one if you keep long-lived branches besides the default.
 - They do not read the change. A pull request an agent pushed can contain anything a person fails to review.
 - They do not apply to cloud agent sessions that act as your personal account, which is an admin. See [guideline.md](guideline.md).
