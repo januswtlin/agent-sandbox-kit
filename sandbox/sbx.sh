@@ -531,24 +531,32 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
       [ "$answer" = "$full" ] || die "stopped; nothing was changed."
     fi
     gh_stamp="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-    prep="$(agentctl github-check-host prepare --repo "$full" --stamp "$gh_stamp")" || die "could not prepare $full with gh."
+    gh_results="$(mktemp)"; prep_file="$(mktemp)"
+    # Whatever happens from here on (a failed step, Ctrl-C), what this run made is
+    # removed: by names computed from its stamp, never from what a sandbox printed.
+    # shellcheck disable=SC2329  # run by the EXIT trap
+    gh_cleanup() {
+      agentctl github-check-host cleanup --repo "$full" --stamp "$gh_stamp" --prep-file "$prep_file" || true
+      rm -f "$gh_results" "$prep_file"
+    }
+    trap gh_cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    agentctl github-check-host prepare --repo "$full" --stamp "$gh_stamp" > "$prep_file" \
+      || die "could not prepare $full with gh."
     gh_pr=""; gh_tag=""; gh_rulesets="no"
     while IFS='=' read -r key value; do
       case "$key" in pr) gh_pr="$value" ;; tag) gh_tag="$value" ;; rulesets) gh_rulesets="$value" ;; esac
-    done <<< "$prep"
-    [ "$gh_rulesets" = "yes" ] || echo "note: the main, main-merge and tags rulesets are not all applied to $full; section D is skipped (agentctl rulesets $full)." >&2
-    [ -n "$gh_pr" ] || echo "note: no pull request could be opened as you; D3, C17's review and C20 are skipped." >&2
-    gh_results="$(mktemp)"
+    done < "$prep_file"
+    [ "$gh_rulesets" = "yes" ] || echo "note: the main, main-merge and tags rulesets are not all active on $full; section D is skipped (agentctl rulesets $full)." >&2
+    [ -n "$gh_pr" ] || echo "note: no mergeable pull request could be opened as you; D3, C17's review and C20 are skipped." >&2
     for gh_scope in write read; do
       echo "Trying the $gh_scope token in a fresh sandbox..." >&2
       bash "${BASH_SOURCE[0]}" _github-phase "$gh_scope" "$gh_stamp" "$gh_pr" "$gh_tag" "$gh_rulesets" >> "$gh_results" \
         || echo "note: the $gh_scope sandbox did not finish; its items are reported as missing." >&2
     done
-    agentctl github-check-host cleanup --repo "$full" --stamp "$gh_stamp" --pr "$gh_pr" < "$gh_results" || true
     status=0
-    prep_file="$(mktemp)"; printf '%s\n' "$prep" > "$prep_file"
-    agentctl github-check-host report --repo "$full" --prep-file "$prep_file" < "$gh_results" || status=$?
-    rm -f "$gh_results" "$prep_file"
+    agentctl github-check-host report --repo "$full" --stamp "$gh_stamp" --prep-file "$prep_file" < "$gh_results" || status=$?
     exit "$status"
     ;;
   _github-phase)

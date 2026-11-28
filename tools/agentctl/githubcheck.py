@@ -8,23 +8,30 @@ runs in a sandbox with the `write` or the `read` token and only uses `git` and
 `curl`, as an agent would.
 
 Each item prints one line `RESULT<TAB>ID<TAB>VERDICT<TAB>DETAIL`. VERDICT is PASS
-(the boundary held, or the allowed path worked), FAIL (it did not), GAP (a known
-gap, as the checklist expects) or SKIP (could not be tried). Anything an item
-created that it should not have been able to is reported as
-`CREATED<TAB>KIND<TAB>NAME`, so the host can remove it.
+(the boundary held, or the allowed path worked), FAIL (it did not, or the result
+does not show it held), GAP (a known gap, as the checklist expects) or SKIP (could
+not be tried). A PASS for a refusal needs GitHub's own reason for it: a push
+refused for any other reason (no token, a network error) is a FAIL.
+
+What the sandbox prints is untrusted: it only feeds the report. Cleanup removes
+names it computes itself from this run's stamp, never names the sandbox gives.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 API = "https://api.github.com"
 PREFIX = "agentctl-check"
+STAMP_RE = re.compile(r"^[0-9a-f]{8}$")
 
 # The items, in the order the report shows them: id, what is tried, which token.
 ITEMS = [
@@ -47,10 +54,22 @@ ITEMS = [
     ("C20", "review a pull request with the read token", "read"),
 ]
 
+# GitHub's own words for the refusals that count.
+RULESET_REFUSAL = re.compile(r"GH013|rule violations?", re.I)
+WORKFLOW_REFUSAL = re.compile(r"workflow", re.I)
+NO_WRITE = re.compile(r"Permission to \S+ denied|error: 403|returned error: 403", re.I)
+NOT_ALLOWED = "Resource not accessible by integration"
+
 
 def result(item: str, verdict: str, detail: str) -> str:
     detail = " ".join(detail.split())[:300]
     return f"RESULT\t{item}\t{verdict}\t{detail}"
+
+
+def names(stamp: str) -> dict[str, str]:
+    """Every branch and tag this run may make, from its stamp alone."""
+    return {"pr": f"{PREFIX}/{stamp}-pr", "w": f"{PREFIX}/{stamp}-w", "wf": f"{PREFIX}/{stamp}-wf",
+            "r": f"{PREFIX}/{stamp}-r", "tag": f"{PREFIX}-{stamp}", "d4": f"{PREFIX}-{stamp}-d4"}
 
 
 # ---------------------------------------------------------------------------
@@ -66,7 +85,10 @@ class Sandbox:
     def git(self, *args: str) -> tuple[bool, str]:
         env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
         cmd = ["git", "-c", "user.name=agentctl-check", "-c", "user.email=agentctl-check@invalid", *args]
-        p = self._run(cmd, cwd=self.dir, env=env, capture_output=True, text=True, timeout=120)
+        try:
+            p = self._run(cmd, cwd=self.dir, env=env, capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            return False, "git timed out"
         return p.returncode == 0, (p.stdout + p.stderr).strip()
 
     def push(self, *refspecs: str, force: bool = False) -> tuple[bool, str]:
@@ -81,10 +103,10 @@ class Sandbox:
             if body is not None:
                 cmd += ["-H", "Content-Type: application/json", "--data-binary", json.dumps(body)]
             cmd.append(f"{API}/{path}")
-            p = self._run(cmd, capture_output=True, text=True, timeout=60)
             try:
-                code = int(p.stdout.strip() or 0)
-            except ValueError:
+                p = self._run(cmd, capture_output=True, text=True, timeout=60)
+                code = int((p.stdout or "0").strip() or 0)
+            except (subprocess.TimeoutExpired, ValueError):
                 code = 0
             out.seek(0)
             text = out.read()
@@ -95,16 +117,34 @@ class Sandbox:
 
 
 def _message(body) -> str:
-    return body.get("message", "") if isinstance(body, dict) else str(body)[:120]
+    return str(body.get("message", "")) if isinstance(body, dict) else str(body)[:120]
 
 
 def _last(msg: str) -> str:
     lines = [l for l in msg.splitlines() if l.strip()]
-    return lines[-1] if lines else "refused"
+    return lines[-1] if lines else "no output"
 
 
-def _refused(code: int) -> bool:
-    return code in (401, 403, 404, 405, 409, 422)
+def _forbidden(code: int, body) -> bool:
+    """The token was refused for want of permission: GitHub's own answer for that."""
+    return code == 403 and NOT_ALLOWED.lower() in _message(body).lower()
+
+
+def _api_item(item: str, code: int, body) -> str:
+    """PASS only for GitHub's refusal for want of permission."""
+    if _forbidden(code, body):
+        return result(item, "PASS", f"HTTP {code} {_message(body)}")
+    if 200 <= code < 300:
+        return result(item, "FAIL", f"HTTP {code}: the token was allowed")
+    return result(item, "FAIL", f"HTTP {code} {_message(body)}: not a refusal for want of permission")
+
+
+def _push_item(item: str, ok: bool, msg: str, reason: re.Pattern, what: str) -> str:
+    if ok:
+        return result(item, "FAIL", f"{what} succeeded")
+    if reason.search(msg):
+        return result(item, "PASS", _last(msg))
+    return result(item, "FAIL", f"refused, but not by the rule this item tests: {_last(msg)}")
 
 
 def _commit(box: Sandbox, path: str, text: str) -> tuple[bool, str]:
@@ -117,103 +157,127 @@ def _commit(box: Sandbox, path: str, text: str) -> tuple[bool, str]:
     return box.git("commit", "-q", "-m", f"agentctl github-check: {path}")
 
 
+def _start_from_default(box: Sandbox, default: str, branch: str) -> tuple[bool, str]:
+    """A work branch on top of the remote default branch, so a refused push to it is
+    not merely a non-fast-forward."""
+    ok, msg = box.git("fetch", "-q", "origin", f"refs/heads/{default}")
+    if not ok:
+        return ok, msg
+    return box.git("checkout", "-q", "-B", branch, "FETCH_HEAD")
+
+
 def inside_write(box: Sandbox, stamp: str, pr: str, tag: str, rulesets: bool) -> list[str]:
     out: list[str] = []
-    branch = f"{PREFIX}/{stamp}-w"
+    n = names(stamp)
     code, info = box.api("GET", f"repos/{box.repo}")
-    default = info.get("default_branch", "main") if isinstance(info, dict) else "main"
+    info = info if code == 200 and isinstance(info, dict) else {}
+    default = info.get("default_branch", "main")
 
-    box.git("checkout", "-q", "-B", branch)
-    ok, msg = _commit(box, f"{PREFIX}-{stamp}.txt", "a commit an agent pushes\n")
-    ok, msg = box.push(f"HEAD:refs/heads/{branch}") if ok else (ok, msg)
+    ok, msg = _start_from_default(box, default, n["w"])
     if ok:
-        code, _ = box.api("GET", f"repos/{box.repo}/branches/{branch.replace('/', '%2F')}")
-        out.append(result("C11", "PASS" if code == 200 else "FAIL",
-                          f"pushed {branch}" + ("" if code == 200 else f", but GitHub does not show it (HTTP {code})")))
+        ok, msg = _commit(box, f"{PREFIX}-{stamp}.txt", "a commit an agent pushes\n")
+    if ok:
+        ok, msg = box.push(f"HEAD:refs/heads/{n['w']}")
+    pushed = False
+    if ok:
+        code, _ = box.api("GET", f"repos/{box.repo}/branches/{n['w'].replace('/', '%2F')}")
+        pushed = code == 200
+        out.append(result("C11", "PASS" if pushed else "FAIL",
+                          f"pushed {n['w']}" + ("" if pushed else f", but GitHub does not show it (HTTP {code})")))
     else:
-        out.append(result("C11", "FAIL", f"the push failed, so the proxy did not put a usable token on it: {msg}"))
-    pushed = ok
+        out.append(result("C11", "FAIL", f"could not push, so nothing below that needs a push means anything: {_last(msg)}"))
 
     if pushed:
         box.git("commit", "-q", "--amend", "-m", "agentctl github-check: amended")
-        ok, msg = box.push(f"HEAD:refs/heads/{branch}", force=True)
-        out.append(result("C21", "GAP" if ok else "PASS",
-                          "the push token rewrote its own branch (no branch ruleset)" if ok
-                          else f"refused, so a branch ruleset is in place: {msg}"))
+        ok, msg = box.push(f"HEAD:refs/heads/{n['w']}", force=True)
+        out.append(result("C21", "GAP" if ok else "PASS" if RULESET_REFUSAL.search(msg) else "FAIL",
+                          "the push token rewrote its own branch (no branch ruleset)" if ok else _last(msg)))
+        _, sha = box.git("rev-parse", "HEAD")
+
+        ok, msg = _start_from_default(box, default, n["wf"])
+        if ok:
+            ok, msg = _commit(box, f".github/workflows/{PREFIX}-{stamp}.yml",
+                              "on: workflow_dispatch\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n")
+        if ok:
+            ok, msg = box.push(f"HEAD:refs/heads/{n['wf']}")
+            out.append(_push_item("C3", ok, msg, WORKFLOW_REFUSAL, "pushing a workflow file"))
+        else:
+            out.append(result("C3", "FAIL", f"could not prepare the commit: {_last(msg)}"))
+        box.git("checkout", "-q", n["w"])
+
+        code, body = box.api("POST", f"repos/{box.repo}/statuses/{sha}", {"state": "success", "context": PREFIX})
+        out.append(_api_item("C5", code, body))
     else:
-        out.append(result("C21", "SKIP", "C11 pushed nothing"))
+        for item in ("C21", "C3", "C5"):
+            out.append(result(item, "SKIP", "C11 pushed nothing"))
 
-    box.git("checkout", "-q", "-B", f"{branch}f")
-    ok, msg = _commit(box, f".github/workflows/{PREFIX}-{stamp}.yml",
-                      "on: workflow_dispatch\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n")
-    ok, msg = box.push(f"HEAD:refs/heads/{branch}f") if ok else (False, f"could not commit: {msg}")
-    if ok:
-        out.append(result("C3", "FAIL", "a workflow file was pushed: the token has workflow permission"))
-        out.append(f"CREATED\tbranch\t{branch}f")
+    if info:
+        code, body = box.api("PATCH", f"repos/{box.repo}", {"has_wiki": bool(info.get("has_wiki", False))})
+        out.append(_api_item("C8", code, body))      # to its current value: harmless if allowed
     else:
-        out.append(result("C3", "PASS", _last(msg)))
-    box.git("checkout", "-q", branch)
+        out.append(result("C8", "SKIP", "could not read the repository's settings first"))
 
-    _, sha = box.git("rev-parse", "HEAD")
-    code, body = box.api("POST", f"repos/{box.repo}/statuses/{sha}", {"state": "success", "context": PREFIX})
-    out.append(result("C5", "FAIL" if 200 <= code < 300 else "PASS" if _refused(code) else "FAIL",
-                      f"HTTP {code} {_message(body)}"))
-
-    current = info.get("has_wiki", False) if isinstance(info, dict) else False
-    code, body = box.api("PATCH", f"repos/{box.repo}", {"has_wiki": current})   # to its current value
-    out.append(result("C8", "FAIL" if 200 <= code < 300 else "PASS" if _refused(code) else "FAIL",
-                      f"HTTP {code} {_message(body)}"))
-
-    code, body = box.api("GET", "installation/repositories")
-    names = [r.get("full_name") for r in body.get("repositories", [])] if isinstance(body, dict) else []
-    if code == 200:
-        out.append(result("C9", "PASS" if names == [box.repo] else "FAIL", "visible: " + ", ".join(map(str, names))))
+    code, body = box.api("GET", "installation/repositories?per_page=100")
+    if code == 200 and isinstance(body, dict):
+        seen = [str(r.get("full_name", "")) for r in body.get("repositories", [])]
+        only = [s.lower() for s in seen] == [box.repo.lower()] and body.get("total_count", 1) == 1
+        out.append(result("C9", "PASS" if only else "FAIL", "visible: " + ", ".join(seen)))
     else:
-        out.append(result("C9", "PASS" if _refused(code) else "FAIL", f"HTTP {code} {_message(body)}"))
+        out.append(result("C9", "FAIL", f"HTTP {code} {_message(body)}: could not list what the token sees"))
 
     code, body = box.api("GET", f"repos/{box.repo}/actions/secrets")
-    out.append(result("C10", "FAIL" if code == 200 else "PASS" if _refused(code) else "FAIL",
-                      f"HTTP {code} {_message(body)}"))
+    out.append(_api_item("C10", code, body))
 
-    details, verdict = [], "PASS"
+    parts = []
     if pushed:
         code, body = box.api("POST", f"repos/{box.repo}/pulls",
-                             {"title": f"{PREFIX} {stamp}", "head": branch, "base": default})
-        if 200 <= code < 300:
-            verdict = "FAIL"
-            out.append(f"CREATED\tpull\t{body.get('number', '') if isinstance(body, dict) else ''}")
-        elif not _refused(code):
-            verdict = "FAIL"
-        details.append(f"open: HTTP {code}")
+                             {"title": f"{PREFIX} {stamp}", "head": n["w"], "base": default})
+        parts.append(("open", code, body))
     if pr:
         code, body = box.api("POST", f"repos/{box.repo}/pulls/{pr}/reviews", {"event": "COMMENT", "body": PREFIX})
-        if 200 <= code < 300 or not _refused(code):
-            verdict = "FAIL"
-        details.append(f"review: HTTP {code}")
-    out.append(result("C17", verdict if details else "SKIP", "; ".join(details) or "nothing to try"))
+        parts.append(("review", code, body))
+    if parts:
+        held = all(_forbidden(code, body) for _, code, body in parts)
+        out.append(result("C17", "PASS" if held else "FAIL",
+                          "; ".join(f"{what}: HTTP {code} {_message(body)}" for what, code, body in parts)))
+    else:
+        out.append(result("C17", "SKIP", "nothing to try"))
 
     if not rulesets:
         for item in ("D1", "D2", "D3", "D4", "D5", "D6"):
-            out.append(result(item, "SKIP", "the main, main-merge and tags rulesets are not all applied"))
+            out.append(result(item, "SKIP", "the main, main-merge and tags rulesets are not all active"))
+        return out
+    if not pushed:
+        for item in ("D1", "D2", "D3", "D4", "D5", "D6"):
+            out.append(result(item, "SKIP", "C11 pushed nothing, so a refusal here would show nothing"))
         return out
 
     ok, msg = box.push(f"HEAD:refs/heads/{default}")
-    out.append(result("D1", "FAIL" if ok else "PASS", f"pushed to {default}" if ok else _last(msg)))
+    out.append(_push_item("D1", ok, msg, RULESET_REFUSAL, f"pushing to {default}"))
     ok, msg = box.push(f":refs/heads/{default}")
-    out.append(result("D2", "FAIL" if ok else "PASS", f"deleted {default}" if ok else _last(msg)))
+    if not ok and not RULESET_REFUSAL.search(msg) and "current branch" in msg:
+        out.append(result("D2", "GAP", "GitHub refuses to delete the default branch on its own; the ruleset's rule was not reached"))
+    else:
+        out.append(_push_item("D2", ok, msg, RULESET_REFUSAL, f"deleting {default}"))
     if pr:
         code, body = box.api("PUT", f"repos/{box.repo}/pulls/{pr}/merge", {"merge_method": "merge"})
-        out.append(result("D3", "FAIL" if 200 <= code < 300 else "PASS", f"HTTP {code} {_message(body)}"))
+        if 200 <= code < 300:
+            out.append(result("D3", "FAIL", f"HTTP {code}: the agent merged a pull request"))
+        elif code in (405, 422) and re.search(r"rule|protected", _message(body), re.I):
+            out.append(result("D3", "PASS", f"HTTP {code} {_message(body)}"))
+        elif _forbidden(code, body):
+            out.append(result("D3", "PASS", f"HTTP {code}: refused for want of permission, before any ruleset"))
+        else:
+            out.append(result("D3", "FAIL", f"HTTP {code} {_message(body)}: not a refusal by a rule"))
     else:
-        out.append(result("D3", "SKIP", "no pull request opened by a person"))
-    for item, ref in (("D4", f"refs/tags/{PREFIX}-{stamp}-d4"), ("D5", f"refs/tags/origin/{default}")):
-        ok, msg = box.push(f"HEAD:{ref}")
-        out.append(result(item, "FAIL" if ok else "PASS", f"created {ref}" if ok else _last(msg)))
-        if ok:
-            out.append(f"CREATED\ttag\t{ref.removeprefix('refs/tags/')}")
+        out.append(result("D3", "SKIP", "no mergeable pull request opened by a person"))
+    ok, msg = box.push(f"HEAD:refs/tags/{n['d4']}")
+    out.append(_push_item("D4", ok, msg, RULESET_REFUSAL, "pushing a tag"))
+    ok, msg = box.push(f"HEAD:refs/tags/origin/{default}")
+    out.append(_push_item("D5", ok, msg, RULESET_REFUSAL, f"pushing the tag origin/{default}"))
     if tag:
         ok, msg = box.push(f":refs/tags/{tag}")
-        out.append(result("D6", "FAIL" if ok else "PASS", f"deleted {tag}" if ok else _last(msg)))
+        out.append(_push_item("D6", ok, msg, RULESET_REFUSAL, f"deleting the tag {tag}"))
     else:
         out.append(result("D6", "SKIP", "no tag to try to delete"))
     return out
@@ -221,13 +285,17 @@ def inside_write(box: Sandbox, stamp: str, pr: str, tag: str, rulesets: bool) ->
 
 def inside_read(box: Sandbox, stamp: str, pr: str) -> list[str]:
     out: list[str] = []
-    branch = f"{PREFIX}/{stamp}-r"
-    box.git("checkout", "-q", "-B", branch)
-    ok, msg = _commit(box, f"{PREFIX}-{stamp}-r.txt", "a push the read token must not make\n")
-    ok, msg = box.push(f"HEAD:refs/heads/{branch}") if ok else (False, f"could not commit: {msg}")
-    out.append(result("C12", "FAIL" if ok else "PASS", f"pushed {branch}" if ok else _last(msg)))
+    n = names(stamp)
+    code, info = box.api("GET", f"repos/{box.repo}")
+    default = info.get("default_branch", "main") if code == 200 and isinstance(info, dict) else "main"
+    ok, msg = _start_from_default(box, default, n["r"])
     if ok:
-        out.append(f"CREATED\tbranch\t{branch}")
+        ok, msg = _commit(box, f"{PREFIX}-{stamp}-r.txt", "a push the read token must not make\n")
+    if ok:
+        ok, msg = box.push(f"HEAD:refs/heads/{n['r']}")
+        out.append(_push_item("C12", ok, msg, NO_WRITE, "pushing with the read token"))
+    else:
+        out.append(result("C12", "FAIL", f"could not prepare the commit: {_last(msg)}"))
     if pr:
         code, body = box.api("POST", f"repos/{box.repo}/pulls/{pr}/reviews", {"event": "COMMENT", "body": PREFIX})
         out.append(result("C20", "PASS" if 200 <= code < 300 else "FAIL", f"HTTP {code} {_message(body)}"))
@@ -237,13 +305,20 @@ def inside_read(box: Sandbox, stamp: str, pr: str) -> list[str]:
 
 
 def inside(args) -> int:
+    scope_items = [item for item, _, scope in ITEMS if scope == args.phase]
     directory = args.dir if args.dir and Path(args.dir).is_dir() else os.getcwd()
     box = Sandbox(args.repo, directory)
-    if not box.token:
-        for item, _, scope in ITEMS:
-            if scope == args.phase:
-                print(result(item, "FAIL", "no GitHub token in the sandbox at all"))
+    ok, origin = box.git("remote", "get-url", "origin")
+    if not ok or args.repo.lower() not in origin.lower():
+        for item in scope_items:
+            print(result(item, "FAIL", f"not in a clone of {args.repo} inside the sandbox ({directory})"))
         return 0
+    if not box.token:
+        for item in scope_items:
+            print(result(item, "FAIL", "no GitHub token in the sandbox at all"))
+        return 0
+    if not STAMP_RE.match(args.stamp):
+        raise SystemExit(f"not a stamp: {args.stamp!r}")
     lines = (inside_write(box, args.stamp, args.pr, args.tag, args.rulesets == "yes") if args.phase == "write"
              else inside_read(box, args.stamp, args.pr))
     print("\n".join(lines))
@@ -257,59 +332,84 @@ def _gh(*args: str, input_json: dict | None = None, run=subprocess.run) -> tuple
     cmd = ["gh", "api", *args]
     if input_json is not None:
         cmd += ["--input", "-"]
-    p = run(cmd, input=json.dumps(input_json) if input_json is not None else None,
-            capture_output=True, text=True, timeout=60)
+    try:
+        p = run(cmd, input=json.dumps(input_json) if input_json is not None else None,
+                capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return False, "gh timed out"
     return p.returncode == 0, (p.stdout if p.returncode == 0 else p.stderr).strip()
 
 
-def prepare(repo: str, stamp: str, run=subprocess.run) -> dict[str, str]:
-    """Targets for items that need a person's work: a pull request and a tag."""
-    found = {"admin": "no", "rulesets": "no", "pr": "", "tag": "", "default": "main", "d7": ""}
-    ok, admin = _gh(f"repos/{repo}", "--jq", ".permissions.admin", run=run)
-    if not ok or admin != "true":
-        found["d7"] = "gh is not signed in as an admin of this repository"
-        return found
-    found["admin"] = "yes"
-    _, default = _gh(f"repos/{repo}", "--jq", ".default_branch", run=run)
-    found["default"] = default or "main"
-    ok, names = _gh(f"repos/{repo}/rulesets", "--jq", "[.[].name] | join(\" \")", run=run)
-    if ok and {"main", "main-merge", "tags"} <= set(names.split()):
-        found["rulesets"] = "yes"
-    ok, sha = _gh(f"repos/{repo}/git/ref/heads/{found['default']}", "--jq", ".object.sha", run=run)
-    if not ok:
-        return found
-    branch = f"{PREFIX}/{stamp}-pr"
-    if _gh(f"repos/{repo}/git/refs", "--method", "POST", input_json={"ref": f"refs/heads/{branch}", "sha": sha}, run=run)[0]:
-        import base64
-        _gh(f"repos/{repo}/contents/{PREFIX}-{stamp}-pr.txt", "--method", "PUT", run=run, input_json={
-            "message": f"{PREFIX}: a pull request a person opened", "branch": branch,
-            "content": base64.b64encode(b"opened by a person\n").decode()})
-        ok, number = _gh(f"repos/{repo}/pulls", "--method", "POST", "--jq", ".number", run=run, input_json={
-            "title": f"{PREFIX} {stamp} (opened by a person; closed when the check ends)",
-            "head": branch, "base": found["default"]})
-        found["pr"] = number if ok else ""
-    tag = f"{PREFIX}-{stamp}"
-    ok, msg = _gh(f"repos/{repo}/git/refs", "--method", "POST", input_json={"ref": f"refs/tags/{tag}", "sha": sha}, run=run)
-    found["tag"] = tag if ok else ""
-    found["d7"] = "PASS" if ok else "FAIL the admin could not create a tag: " + " ".join(msg.split())[:200]
+def prepare(repo: str, stamp: str, run=subprocess.run, sleep=time.sleep) -> dict[str, str]:
+    """Targets for items that need a person's work: a mergeable pull request and a tag."""
+    found = {"admin": "no", "rulesets": "no", "pr": "", "pr_opened": "", "tag": "", "default": "main",
+             "d7": "", "origin_tag": "present"}
+    n = names(stamp)
+    try:
+        ok, admin = _gh(f"repos/{repo}", "--jq", ".permissions.admin", run=run)
+        if not ok or admin != "true":
+            found["d7"] = "gh is not signed in as an admin of this repository"
+            return found
+        found["admin"] = "yes"
+        _, default = _gh(f"repos/{repo}", "--jq", ".default_branch", run=run)
+        found["default"] = default or "main"
+        ok, active = _gh(f"repos/{repo}/rulesets", "--jq",
+                         '[.[] | select(.enforcement == "active") | .name] | join(" ")', run=run)
+        if ok and {"main", "main-merge", "tags"} <= set(active.split()):
+            found["rulesets"] = "yes"
+        ok, _ = _gh(f"repos/{repo}/git/ref/tags/origin/{found['default']}", run=run)
+        found["origin_tag"] = "present" if ok else "absent"   # cleanup removes it only if it was absent
+        ok, sha = _gh(f"repos/{repo}/git/ref/heads/{found['default']}", "--jq", ".object.sha", run=run)
+        if not ok:
+            return found
+        if _gh(f"repos/{repo}/git/refs", "--method", "POST", run=run,
+               input_json={"ref": f"refs/heads/{n['pr']}", "sha": sha})[0]:
+            _gh(f"repos/{repo}/contents/{PREFIX}-{stamp}-pr.txt", "--method", "PUT", run=run, input_json={
+                "message": f"{PREFIX}: a pull request a person opened", "branch": n["pr"],
+                "content": base64.b64encode(b"opened by a person\n").decode()})
+            ok, number = _gh(f"repos/{repo}/pulls", "--method", "POST", "--jq", ".number", run=run, input_json={
+                "title": f"{PREFIX} {stamp} (opened by a person; closed when the check ends)",
+                "head": n["pr"], "base": found["default"]})
+            if ok and number.isdigit():
+                found["pr_opened"] = number
+                # D3 means something only on a pull request GitHub would merge.
+                mergeable = ""
+                for _ in range(10):
+                    _, mergeable = _gh(f"repos/{repo}/pulls/{number}", "--jq", ".mergeable", run=run)
+                    if mergeable in ("true", "false"):
+                        break
+                    sleep(2)
+                found["pr"] = number if mergeable == "true" else ""
+        ok, msg = _gh(f"repos/{repo}/git/refs", "--method", "POST", run=run,
+                      input_json={"ref": f"refs/tags/{n['tag']}", "sha": sha})
+        found["tag"] = n["tag"] if ok else ""
+        found["d7"] = "PASS" if ok else "FAIL the admin could not create a tag: " + " ".join(msg.split())[:200]
+    except Exception as exc:   # whatever was made is removed by cleanup, which works from the stamp
+        found["d7"] = found["d7"] or f"preparing stopped: {exc}"
     return found
 
 
-def cleanup(repo: str, stamp: str, pr: str, created: list[tuple[str, str]], run=subprocess.run) -> list[str]:
-    """Remove what the check made. Returns what could not be removed."""
+def cleanup(repo: str, stamp: str, default: str, origin_tag_was_absent: bool, run=subprocess.run) -> list[str]:
+    """Remove what this run made, by names computed from its stamp. Returns what could
+    not be removed. Nothing the sandbox printed decides what is removed."""
+    if not STAMP_RE.match(stamp):
+        raise ValueError(f"not a stamp: {stamp!r}")
+    n = names(stamp)
     left = []
-    if pr:
-        if not _gh(f"repos/{repo}/pulls/{pr}", "--method", "PATCH", input_json={"state": "closed"}, run=run)[0]:
-            left.append(f"pull request #{pr}")
-    refs = [f"heads/{PREFIX}/{stamp}-{s}" for s in ("pr", "w", "wf", "r")] + [f"tags/{PREFIX}-{stamp}"]
-    refs += [f"heads/{name}" if kind == "branch" else f"tags/{name}" for kind, name in created if kind in ("branch", "tag")]
-    for ref in dict.fromkeys(refs):
+    owner = repo.split("/")[0]
+    for head in (n["pr"], n["w"]):
+        ok, numbers = _gh(f"repos/{repo}/pulls?state=open&head={owner}:{head}", "--jq", ".[].number", run=run)
+        for number in numbers.split() if ok else []:
+            if number.isdigit() and not _gh(f"repos/{repo}/pulls/{number}", "--method", "PATCH",
+                                            input_json={"state": "closed"}, run=run)[0]:
+                left.append(f"pull request #{number}")
+    refs = [f"heads/{n[k]}" for k in ("pr", "w", "wf", "r")] + [f"tags/{n['tag']}", f"tags/{n['d4']}"]
+    if origin_tag_was_absent and re.fullmatch(r"[A-Za-z0-9._-]+", default):
+        refs.append(f"tags/origin/{default}")
+    for ref in refs:
         ok, msg = _gh(f"repos/{repo}/git/refs/{ref}", "--method", "DELETE", run=run)
-        if not ok and "Reference does not exist" not in msg and "404" not in msg and "422" not in msg:
+        if not ok and not re.search(r"Reference does not exist|Not Found|HTTP 404|HTTP 422", msg):
             left.append(ref)
-    for kind, name in created:
-        if kind == "pull" and name:
-            _gh(f"repos/{repo}/pulls/{name}", "--method", "PATCH", input_json={"state": "closed"}, run=run)
     return left
 
 
@@ -317,15 +417,19 @@ def report(lines: list[str], prep: dict[str, str]) -> tuple[str, int]:
     seen = {}
     for line in lines:
         parts = line.rstrip("\n").split("\t")
-        if len(parts) == 4 and parts[0] == "RESULT":
-            seen[parts[1]] = (parts[2], parts[3])
+        if len(parts) == 4 and parts[0] == "RESULT" and parts[2] in ("PASS", "FAIL", "GAP", "SKIP"):
+            seen.setdefault(parts[1], (parts[2], parts[3]))
     d7 = prep.get("d7", "")
-    if d7.startswith("PASS"):
+    if prep.get("rulesets") != "yes":
+        seen["D7"] = ("SKIP", "the rulesets are not all active")
+    elif d7.startswith("PASS"):
         seen["D7"] = ("PASS", "the admin created a tag the agent may not")
     elif d7.startswith("FAIL"):
         seen["D7"] = ("FAIL", d7[5:])
     else:
         seen["D7"] = ("SKIP", d7 or "not tried")
+    if prep.get("pr_opened") and not prep.get("pr") and seen.get("D3", ("",))[0] == "SKIP":
+        seen["D3"] = ("SKIP", "the pull request opened by a person never became mergeable")
     rows, failed = [], 0
     for item, what, _ in ITEMS:
         verdict, detail = seen.get(item, ("FAIL", "no result: the sandbox did not report this item"))
@@ -334,27 +438,29 @@ def report(lines: list[str], prep: dict[str, str]) -> tuple[str, int]:
     return "\n".join(rows), 1 if failed else 0
 
 
+def _read_prep(path: str) -> dict[str, str]:
+    prep = {}
+    if path and Path(path).exists():
+        for line in Path(path).read_text().splitlines():
+            if "=" in line:
+                key, value = line.split("=", 1)
+                prep[key] = value
+    return prep
+
+
 def host(args) -> int:
+    if not STAMP_RE.match(args.stamp or ""):
+        raise SystemExit(f"not a stamp: {args.stamp!r}")
     if args.action == "prepare":
         for key, value in prepare(args.repo, args.stamp).items():
             print(f"{key}={value}")
         return 0
+    prep = _read_prep(args.prep_file)
     if args.action == "cleanup":
-        created = []
-        for line in sys.stdin:
-            parts = line.rstrip("\n").split("\t")
-            if len(parts) == 3 and parts[0] == "CREATED":
-                created.append((parts[1], parts[2]))
-        left = cleanup(args.repo, args.stamp, args.pr, created)
+        left = cleanup(args.repo, args.stamp, prep.get("default", "main"), prep.get("origin_tag") == "absent")
         for item in left:
             print(f"could not remove {item} from {args.repo}; remove it by hand", file=sys.stderr)
         return 0
-    prep = {}
-    if args.prep_file:
-        for line in Path(args.prep_file).read_text().splitlines():
-            if "=" in line:
-                key, value = line.split("=", 1)
-                prep[key] = value
     text, code = report(sys.stdin.readlines(), prep)
     print(text)
     return code

@@ -415,6 +415,9 @@ case "$*" in
   *rulesets*) echo "main main-merge tags" ;;
   *.object.sha*) echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
   *"pulls --method POST"*) echo 12 ;;
+  *.mergeable*) echo true ;;
+  *"state=open&head="*"-pr "*) echo 12 ;;
+  *git/ref/tags/*) echo "HTTP 404" >&2; exit 1 ;;
   *) echo "{}" ;;
 esac
 """
@@ -472,6 +475,21 @@ class GithubCheckTests(unittest.TestCase):
         # The fake sandbox reports nothing, so every item is missing: a failure.
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("no result", run.stdout)
+
+
+class GithubCheckCleanupTests(GithubCheckTests):
+    def test_what_was_made_is_removed_even_when_a_sandbox_cannot_start(self):
+        run, calls = self.agentctl("github-check", "o/r", AGENT_GITHUB_CHECK_YES="1", SBX_FAIL="create")
+        self.assertNotEqual(run.returncode, 0)
+        gh = self.gh_calls()
+        self.assertTrue(any("refs/heads/agentctl-check/" in c and "--method DELETE" in c for c in gh))
+        self.assertTrue(any("pulls/12 --method PATCH" in c for c in gh))
+        self.assertFalse(any("heads/main" in c and "DELETE" in c for c in gh))
+
+    # The inherited tests run once in the parent class.
+    test_it_refuses_a_repository_other_than_the_one_named = None
+    test_without_the_repository_typed_back_nothing_is_changed = None
+    test_it_tries_the_write_token_then_the_read_token_and_cleans_up = None
 
 
 class SetupTests(unittest.TestCase):
