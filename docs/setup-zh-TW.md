@@ -192,7 +192,7 @@ AGENT_RESET_POLICY=1 agentctl setup
 
 重設以 `sbx --no-input policy reset --force` 執行，所以 sbx 不會詢問要用哪個 preset。若你自己用 `sbx policy reset` 重設，sbx 會詢問，而你的選擇會初始化 policy；請選 Locked Down，或改由 kit 重設。
 
-完成之後，`sbx policy ls` 應該顯示 `local-policy` 帶有與 `sandbox/allowlist.txt` 主機數相同的網路 allow 規則。尚未驗證：deny-all preset 一開始沒有任何全域 allow 規則、重新執行不會加入重複的規則，以及 sbx 接受不帶 port 的主機（它的範例寫成 `api.example.com:443`）。請把第一次與第二次 `agentctl setup` 之後 `sbx policy ls` 的輸出貼到 checklist（A30）。
+完成之後，`sbx policy ls` 應該顯示 `local-policy` 帶有與 `sandbox/allowlist.txt` 主機數相同的網路 allow 規則。在 sbx v0.54.1 上看到的：重設之後與一般的重新執行之後都是 `network: 10 allow`，所以 deny-all preset 一開始沒有任何全域 allow 規則，重新執行也不會加入重複的規則。不帶 port 的主機會被接受，並顯示為 `github.com [tcp]`，這很可能允許該主機的所有 TCP port。checklist A30 會在你的 Mac 上重複這項檢查。
 
 沒有標記，也沒有儲存的狀態：每次執行都會檢查 sbx 回報的內容，每次 sandbox 啟動也都會探測真實的網路（見下文）。
 

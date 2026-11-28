@@ -6,7 +6,7 @@ Run this once when [setup](setup.md) is complete, and again when you change the 
 
 **Most items attempt something that must fail or be refused.** If one succeeds, a line of defence is not working: fix it before agents work unattended. Items that expect success, in whole or in part, are marked SUCCEEDS in the Expected column: A5, A11, A16, B6, C11, C13 (its second half), C19, C21 (a known gap), A27, A29 and A30. They show that the control is not just a broken network, and that the allowed path works.
 
-Nothing here has been run on a real machine. Fill in the Result column as you go (what you saw, and the date). Ids are kept from earlier versions of this list; gaps are items that no longer apply, and a retired id is not reused.
+Apart from A30, nothing here has been run on a real machine yet. Fill in the Result column as you go (what you saw, and the date). Ids are kept from earlier versions of this list; gaps are items that no longer apply, and a retired id is not reused.
 
 ## How to run an item
 
