@@ -129,7 +129,7 @@ checklist 有一節是談這個的。
 
 ## 9. 尚未驗證
 
-到目前為止，只有 `agentctl setup` 碰過真正的 Docker Sandboxes（sbx v0.54.1，2026 年 11 月），而且只到 preset 那一步。其他東西都還沒在真正的 Docker Sandboxes、GitHub 或 Mac 上執行過。特別是：
+到目前為止，只有 `agentctl setup` 在真正的 Docker Sandboxes 上執行過（Mac 上的 sbx v0.54.1，2026 年 11 月）：重設、deny-all preset、allowlist 與重新執行，都如 [setup-zh-TW.md](setup-zh-TW.md) 第 6 節所述。其他東西都還沒在真正的 Docker Sandboxes、GitHub 或 Mac 上執行過。特別是：
 
 - `sbx` 指令與選項（`create --clone`、`secret set --command --refresh`、`exec`、`cp`、`rm`）依據 2026 年 11 月閱讀的文件撰寫。名稱和行為可能不同。`policy init deny-all`、`policy reset --force` 與全域的 `--no-input` 旗標已對照 sbx v0.54.1 的說明確認。
 - token helper 是否由 proxy 執行、placeholder 是否在送出時被換掉，以及真正的 token 是否從未出現在 VM 內。

@@ -129,7 +129,7 @@ The checklist has a section for this.
 
 ## 9. Not yet verified
 
-Only `agentctl setup` has met real Docker Sandboxes so far (sbx v0.54.1, November 2026), and only up to its preset step. Nothing else has run against real Docker Sandboxes, GitHub or a Mac. In particular:
+Only `agentctl setup` has run against real Docker Sandboxes so far (sbx v0.54.1 on a Mac, November 2026): a reset, the deny-all preset, the allowlist and a re-run behaved as [setup.md](setup.md) section 6 describes. Nothing else has run against real Docker Sandboxes, GitHub or a Mac. In particular:
 
 - The `sbx` commands and options (`create --clone`, `secret set --command --refresh`, `exec`, `cp`, `rm`) follow its documentation as read in November 2026. Names and behaviour may differ. `policy init deny-all`, `policy reset --force` and the global `--no-input` flag were confirmed against the help of sbx v0.54.1.
 - That the token helper is run by the proxy, that the placeholder is swapped on the way out, and that the real token never appears inside the VM.
