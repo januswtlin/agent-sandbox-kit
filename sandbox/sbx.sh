@@ -315,18 +315,30 @@ case "${1:-}" in
     need_sbx
     sbx settings set ssh.agentForwardingEnabled false
     sbx settings set skills.defaultMode off
-    # The allowlist only means something on top of a deny-all preset. sbx cannot change
-    # a preset in place, and resetting removes every custom rule on this machine, so
-    # that step needs your explicit say-so. Once set, a marker saves re-running it;
-    # the marker is a convenience only: every sandbox start checks the real thing.
+    # The allowlist only means something on top of the deny-all preset. sbx sets a
+    # preset once and cannot change it in place; resetting removes every custom rule
+    # on this machine, so that step needs your explicit say-so. --no-input matters:
+    # without it, `policy reset` asks which preset to use and initialises it, and the
+    # init below then fails. Once set, a marker saves re-running it; the marker is a
+    # convenience only: every sandbox start checks the real network.
     preset_marker="$state/sbx-deny-all"
-    if [ "${AGENT_RESET_POLICY:-0}" = "1" ]; then sbx policy reset --force; rm -f "$preset_marker"; fi
+    if [ "${AGENT_RESET_POLICY:-0}" = "1" ]; then
+      sbx --no-input policy reset --force || die "sbx policy reset failed."
+      rm -f "$preset_marker"
+    fi
     if [ ! -e "$preset_marker" ]; then
-      sbx policy init deny-all || die "sbx already has a network preset. Re-run as: AGENT_RESET_POLICY=1 agentctl setup
-That removes ALL your existing sbx network rules and starts from deny-all."
+      if ! out="$(sbx --no-input policy init deny-all 2>&1)"; then
+        case "$out" in
+          *already*initiali*) die "sbx already has a network preset, perhaps \"balanced\" (see: sbx policy ls).
+The kit needs deny-all. Re-run as: AGENT_RESET_POLICY=1 agentctl setup
+That removes ALL your existing sbx network rules on this Mac and starts from deny-all." ;;
+          *) die "sbx policy init deny-all failed: $out" ;;
+        esac
+      fi
       mkdir -p "$(dirname "$preset_marker")" && : > "$preset_marker"
     fi
-    sbx daemon restart
+    # The SSH and skills settings above take effect only after this.
+    sbx daemon restart || die "sbx daemon restart failed; the settings above are not in effect yet."
     # Every sandbox: source control and model providers. Registries are added per run.
     allow_hosts "$here/allowlist.txt"
     if [ ! -s "$conf/app-id" ] || [ ! -s "$conf/key.pem" ]; then

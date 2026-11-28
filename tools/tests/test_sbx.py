@@ -8,9 +8,13 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Logs every call; `ls` lists nothing; `exec` answers the network probes the way a
 # deny-all sandbox would (SBX_DIRECT: the answer to a probe around the proxy);
-# SBX_FAIL names one subcommand that fails.
+# SBX_FAIL names one subcommand that fails; SBX_POLICY_SET: a preset is already set.
 FAKE_SBX = r"""#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$SBX_LOG"
+[ "$1" = --no-input ] && shift
+if [ "$1 $2" = "policy init" ] && [ -n "${SBX_POLICY_SET:-}" ]; then
+  echo "error: global network policy is already initialized; reset it first to change it" >&2; exit 1
+fi
 case "$1" in
   ls) [ -n "${SBX_LIST:-}" ] && printf '%s\n' $SBX_LIST; exit 0 ;;
   exec)
@@ -224,3 +228,42 @@ class SbxTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SetupTests(unittest.TestCase):
+    """`agentctl setup` against a fake sbx: deny-all without a prompt, never a preset sbx picked."""
+
+    setUp = SbxTests.setUp
+    agentctl = SbxTests.agentctl
+
+    def test_setup_initialises_deny_all_without_prompting_then_restarts_and_allows(self):
+        run, calls = self.agentctl("setup")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        init = calls.index("--no-input policy init deny-all")
+        restart = calls.index("daemon restart")
+        allows = [i for i, c in enumerate(calls) if c.startswith("policy allow network")]
+        self.assertTrue(allows)
+        self.assertLess(init, restart)
+        self.assertLess(restart, min(allows))
+        self.assertLess(max(i for i, c in enumerate(calls) if c.startswith("settings")), restart)
+
+    def test_an_existing_preset_stops_setup_before_any_rule_is_added(self):
+        run, calls = self.agentctl("setup", SBX_POLICY_SET="1")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("AGENT_RESET_POLICY=1", run.stderr)
+        self.assertFalse(any(c.startswith("policy allow") for c in calls))
+        self.assertFalse(any("reset" in c for c in calls))
+
+    def test_a_reset_never_lets_sbx_ask_for_a_preset(self):
+        run, calls = self.agentctl("setup", AGENT_RESET_POLICY="1")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        reset = calls.index("--no-input policy reset --force")
+        self.assertLess(reset, calls.index("--no-input policy init deny-all"))
+
+    def test_a_second_setup_does_not_initialise_again(self):
+        self.agentctl("setup")
+        self.log.unlink()
+        run, calls = self.agentctl("setup", SBX_POLICY_SET="1")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertFalse(any("policy init" in c for c in calls))
+        self.assertIn("daemon restart", calls)

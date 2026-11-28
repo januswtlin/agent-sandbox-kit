@@ -112,13 +112,19 @@ A short or malformed value is refused.
 
 Each developer creates a GitHub App for their own agents, for example `alice-agent`. Agents then act as that App, not as you. The App's permissions are exactly what you grant, whatever your own role is. Its tokens last one hour. Commits and comments show which developer's agent made them. It takes no paid seat. The [GitHub suggestions](suggestions/github.md) explain the permissions in more detail.
 
-In your account, go to Settings, Developer settings, GitHub Apps, New GitHub App. Then:
+First choose who owns the App:
 
-- Name it after yourself, for example `alice-agent`.
+- If the repositories your agents work on all belong to one organization, create it under the organization (the organization's Settings, Developer settings, GitHub Apps; needs an organization owner or App manager) and choose "Only on this account" below. It can then be installed nowhere else.
+- If they belong to your personal account, or to more than one account, create it under your personal account (your Settings, Developer settings, GitHub Apps) and choose "Any account" below. "Any account" only means it may be installed elsewhere; it is installed nowhere until someone installs it (step 5.2).
+
+Then New GitHub App, and:
+
+- Name it after yourself, for example `alice-agent`. App names are unique across GitHub and share one namespace with user and organization accounts: "Name is reserved for the account @alice-agent" means an account of that name exists, and you need another name, such as `alice-gh-agent`.
 - Homepage URL: any page you own, for example the App's own page.
+- Identifying and authorizing users: leave Callback URL empty, keep "Expire user authorization tokens" ticked, and leave "Request user authorization (OAuth) during installation" and "Enable Device Flow" unticked. The kit never acts as a user through the App; these only matter if something asks users to sign in through it.
 - Untick Webhook, Active. Subscribe to no events.
 - Repository permissions: Contents: Read and write; Pull requests: Read and write; Issues: Read and write; Metadata: Read. Nothing else. In particular not Workflows, Administration, Commit statuses, Secrets or Variables.
-- Where can this GitHub App be installed: choose Any account if the repositories belong to an organization. An App limited to "Only on this account" cannot be installed on an organization's repository. Alternatively create it under the organization, which needs an organization owner or App manager.
+- Where can this GitHub App be installed: as chosen above. An App limited to "Only on this account" can be installed only on the account that owns it.
 - Create it, then note the App ID.
 - Under "Private keys", generate a private key. A `.pem` file downloads.
 
@@ -172,17 +178,21 @@ agentctl setup
 In order, it:
 
 1. Turns off SSH agent forwarding (`sbx settings set ssh.agentForwardingEnabled false`) and the shared skills store (`sbx settings set skills.defaultMode off`). Both are machine-wide.
-2. Applies the `deny-all` network preset (`sbx policy init deny-all`).
-3. Restarts the sbx daemon.
+2. Applies the `deny-all` network preset (`sbx --no-input policy init deny-all`): everything blocked, then only the hosts the kit allows.
+3. Restarts the sbx daemon (`sbx daemon restart`), which the settings of step 1 need before they take effect.
 4. Allows the hosts in `sandbox/allowlist.txt` for every sandbox on this Mac: source control (GitHub) and the model providers. Package registries are not in that list.
 
 Expect the line `Done. Log in to your harnesses as the sbx documentation describes.` If the App id or key is not in place yet, it also prints a "Next:" line pointing at step 5.1.
 
-If sbx already has a network preset (Docker's "balanced" preset, for example), step 2 fails and says so, because sbx cannot change a preset in place. Resetting **removes every sbx network rule on this Mac**, including rules for sandboxes unrelated to this kit. Write down any you still need, then:
+If sbx already has a network preset, step 2 fails with "sbx already has a network preset" and adds no rule. sbx asks for a preset the first time it runs, and `sbx policy ls` shows `local-policy` with many allow rules (about 200 for "balanced") when one was chosen. sbx sets a preset once and cannot change it in place. Resetting **removes every sbx network rule on this Mac**, including rules for sandboxes unrelated to this kit, and stops running sandboxes. Write down any rules you still need, then:
 
 ```bash
 AGENT_RESET_POLICY=1 agentctl setup
 ```
+
+The reset runs as `sbx --no-input policy reset --force`, so sbx does not ask which preset to use. If you reset by hand with `sbx policy reset` and sbx asks, any choice it offers (Open, Balanced, Locked Down) initialises the policy and the kit's step 2 fails again; reset through the kit instead.
+
+Afterwards `sbx policy ls` shows `local-policy` with only as many allow rules as `sandbox/allowlist.txt` has hosts, plus sbx's own filesystem rules.
 
 Setup leaves a marker (`~/.local/state/agent-sandbox-kit/sbx-deny-all`) so a plain re-run skips step 2. The marker is only a convenience: every sandbox start probes the real network (see below), so a changed preset is caught anyway.
 

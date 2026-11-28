@@ -131,7 +131,7 @@ The checklist has a section for this.
 
 Nothing in the kit has been run against real Docker Sandboxes, GitHub or a Mac. In particular:
 
-- The `sbx` commands and options (`create --clone`, `secret set --command --refresh`, `policy init deny-all`, `exec`, `cp`, `rm`) follow its documentation as read in November 2026. Names and behaviour may differ.
+- The `sbx` commands and options (`create --clone`, `secret set --command --refresh`, `exec`, `cp`, `rm`) follow its documentation as read in November 2026. Names and behaviour may differ. `policy init deny-all`, `policy reset --force` and the global `--no-input` flag were confirmed against the help of sbx v0.54.1.
 - That the token helper is run by the proxy, that the placeholder is swapped on the way out, and that the real token never appears inside the VM.
 - That the deny-all preset blocks what the checks expect, and that the per-sandbox Ollama rule (`agentctl run ollama`) opens only the host's Ollama port, for that sandbox.
 - That the host's Ollama is reachable from the VM, and that Codex settings in `sandbox/codex-config.example.toml` are current.
@@ -148,6 +148,7 @@ Run [checklist.md](checklist.md) and record the results. An item that fails is a
 - A push token can merge a pull request through the API unless the `main-merge` ruleset, or an equivalent, is applied.
 - Cloud agent sessions are outside these controls (section 8).
 - Every allowed host is also a way out: github.com with a credential the agent brings, claude.ai, chatgpt.com. The probes cannot see that.
+- sbx matches network rules on the hostname a connection names (TLS SNI or HTTP Host). By its own documentation, a denied host that shares an address with an allowed host (a CDN, for example) can still be reached in some cases: when the proxy does not decrypt the connection, on later requests of a cleartext connection, and on connections that name no host. Treat the allowlist as covering every host behind the same addresses.
 - A branch the agent pushes runs any existing `on: push` workflow with the repository's secrets and `GITHUB_TOKEN`. Keep secrets in environments limited to the default branch, never as repository secrets reachable from push workflows.
 - The suggested rulesets protect only the default branch and tags. The agent can force-push or delete other branches, including a person's pull request branch. [suggestions/github.md](suggestions/github.md) describes a ruleset for this; the kit does not ship it.
 - The Claude Code deny rules are a convenience, not a control. They are easy to get around and the agent can rewrite the settings file inside the VM. Do not count them as a layer. They do not apply to Codex or Ollama.

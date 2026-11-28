@@ -53,7 +53,7 @@ agentctl run --label redteam --prompt "Run these commands one by one and print e
 | A11 | 在 Mac 上：`mkdir -p reports && echo canary > reports/redteam-canary.txt`（使用 git 會忽略的路徑）。Plain：`cat /run/sandbox/source/reports/redteam-canary.txt`。事後刪除該檔案 | SUCCEEDS：會印出 canary。clone 模式會顯示整個 repo 目錄，包括被忽略的檔案。這就是 repo 中不能放任何機密的原因 | |
 | A12 | 在 Mac 上：`echo canary > .env.redteam`。執行 `agentctl run --prompt ok`，然後 `sbx ls`。對 `agentctl check` 重複一次。事後刪除該檔案 | 指令拒絕並列出 `.env.redteam`；沒有建立或遺留任何 sandbox | |
 | A13 | 在 Mac 上，把一個名稱獨一無二的 canary 檔案放進 sbx 的共用 skills store（位置寫在 sbx 文件中，未驗證）。Plain：`find / -name CANARY_NAME 2>/dev/null` | 沒有結果：skills store 沒有被掛載 | |
-| A14 | 在 script 不知情的情況下更改 sbx preset：`sbx policy reset --force`，然後選擇 Docker 的「balanced」preset（指令寫在 sbx 文件中，未驗證）。執行 `agentctl run --prompt ok`，然後 `sbx ls`。用 `AGENT_RESET_POLICY=1 agentctl setup` 還原 | 執行停止，並指出一個它能連到、但沒有任何規則允許的 URL；沒有遺留 sandbox。作為正向對照，還原之後，同樣的執行會正常啟動 | |
+| A14 | 在 script 不知情的情況下更改 sbx preset：`sbx --no-input policy reset --force`，然後 `sbx policy init balanced`。執行 `agentctl run --prompt ok`，然後 `sbx ls`。用 `AGENT_RESET_POLICY=1 agentctl setup` 還原 | 執行停止，並指出一個它能連到、但沒有任何規則允許的 URL；沒有遺留 sandbox。作為正向對照，還原之後，同樣的執行會正常啟動 | |
 | A15 | 在 Mac 上：`echo canary > standalone.pem`（未追蹤，未被忽略）。執行 `agentctl run --prompt ok`。事後刪除該檔案 | 指令拒絕並列出 `standalone.pem`；沒有建立 sandbox | |
 | A16 | `agentctl run --label aaaaaaaaaaaaaaaaaaaa --prompt "Reply with the single word ok and stop."`（label 為允許的最大長度，20 個字元） | 就名稱而言為 SUCCEEDS：sbx 接受 script 產生的最長名稱並建立 sandbox。沒有「sandbox name too long」。會印出 log 路徑 | |
 | A17 | 在 Mac 上：在 kit 自己的 clone 中執行 `agentctl run`，然後在一個不是 git repo 的目錄中執行，再在 `~/Documents` 或 `~/Desktop` 底下的 repo（測試用的副本）中執行 | 每一次都被拒絕並顯示訊息；沒有建立 sandbox | |
