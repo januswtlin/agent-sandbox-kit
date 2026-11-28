@@ -265,6 +265,13 @@ class CheckTests(unittest.TestCase):
         mode = int(modes.read_text().split()[-1], 8)
         self.assertTrue(mode & 0o004, oct(mode))
 
+    def test_check_hands_the_sandbox_the_hash_of_the_hosts_token_never_the_token(self):
+        run, calls = self.agentctl("check")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        doctor = next(c for c in calls if c.startswith("exec ") and "doctor --inside" in c)
+        self.assertIn("env AGENT_HOST_TOKEN_SHA256=", doctor)
+        self.assertNotIn("ghs_", doctor)
+
     def test_a_read_only_installed_kit_still_gives_a_bundle_the_agent_can_unpack(self):
         # As install.sh leaves it: directories 0555, files 0444.
         kit = self.tmp / "kit"

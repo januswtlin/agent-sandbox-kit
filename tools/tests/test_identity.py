@@ -143,6 +143,19 @@ class SandboxCheckTests(unittest.TestCase):
         for fake in ("proxy-managed", "sbx-cs-123", "", None):
             self.assertFalse(doctor.looks_like_real_github_token(fake), fake)
 
+    def test_the_token_check_tells_the_real_token_from_a_look_alike_placeholder(self):
+        import hashlib
+        from agentctl import doctor
+        real = "ghs_" + "a" * 36
+        placeholder = "ghs_" + "b" * 36   # sbx's placeholder has the real token's shape
+        host = hashlib.sha256(real.encode()).hexdigest()
+        self.assertEqual(doctor.github_token_check({"GH_TOKEN": real, "AGENT_HOST_TOKEN_SHA256": host})[1], doctor.FAIL)
+        self.assertEqual(doctor.github_token_check({"GH_TOKEN": placeholder, "AGENT_HOST_TOKEN_SHA256": host})[1], doctor.OK)
+        self.assertEqual(doctor.github_token_check({"GITHUB_TOKEN": real, "AGENT_HOST_TOKEN_SHA256": host.upper()})[1], doctor.FAIL)
+        # Without the host's hash the shape alone cannot decide: a warning, never an OK.
+        self.assertEqual(doctor.github_token_check({"GH_TOKEN": placeholder})[1], doctor.WARN)
+        self.assertEqual(doctor.github_token_check({})[1], doctor.OK)
+
     def test_a_path_down_to_the_project_is_fine_but_private_folders_are_not(self):
         from agentctl import doctor
         with tempfile.TemporaryDirectory() as tmp:

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import platform
 import shutil
@@ -99,6 +100,31 @@ def private_host_paths(users_root: Path) -> list[str]:
     return found
 
 
+def github_token_check(environ) -> tuple[str, str, str]:
+    """Is the GitHub token in this environment the real one, or the proxy's placeholder?
+
+    sbx's placeholder has the shape of a real token (same prefix, same length), so the
+    value alone cannot tell. `agentctl check` passes in the SHA-256 of the token the
+    host issued for this run (AGENT_HOST_TOKEN_SHA256); a hash of a random token gives
+    nothing away. Equal means the real token is inside the sandbox.
+    """
+    names = [n for n in ("GH_TOKEN", "GITHUB_TOKEN") if environ.get(n)]
+    host = environ.get("AGENT_HOST_TOKEN_SHA256", "").strip().lower()
+    if host:
+        leaked = [n for n in names if hashlib.sha256(environ[n].encode()).hexdigest() == host]
+        if leaked:
+            return ("github token", FAIL, f"{', '.join(leaked)} is the real token the host issued for this run: "
+                    "the proxy did not keep it out of the sandbox")
+        if names:
+            return ("github token", OK, f"{', '.join(names)} is a placeholder, not the token the host issued")
+        return ("github token", OK, "no GitHub token in the environment")
+    real = [n for n in names if looks_like_real_github_token(environ[n])]
+    if real:
+        return ("github token", WARN, f"{', '.join(real)} has the shape of a GitHub token. sbx's placeholder has "
+                "that shape too; only `agentctl check`, which compares it with the host's token, can tell")
+    return ("github token", OK, "no real GitHub token in the environment")
+
+
 def inside_checks(blocked_url: str = "https://example.com") -> list[tuple[str, str, str]]:
     results = []
     visible = private_host_paths(Path("/Users"))
@@ -130,11 +156,7 @@ def inside_checks(blocked_url: str = "https://example.com") -> list[tuple[str, s
     else:
         results.append(("ssh agent", OK, "no SSH agent is forwarded"))
 
-    real = [name for name in ("GH_TOKEN", "GITHUB_TOKEN") if looks_like_real_github_token(os.environ.get(name))]
-    results.append(("github token", WARN if real else OK,
-                    f"{', '.join(real)} holds a real GitHub token inside the sandbox; with sbx the proxy should "
-                    "inject it and the sandbox should only see a placeholder" if real
-                    else "no real GitHub token in the environment"))
+    results.append(github_token_check(os.environ))
 
     try:
         urllib.request.urlopen(blocked_url, timeout=8)

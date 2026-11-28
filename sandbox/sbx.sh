@@ -495,7 +495,14 @@ PYBUNDLE
     fi
     rm -f "$bundle"
     status=0
-    sbx exec "$name" -- sh -c 'mkdir -p /tmp/agentctl && tar -xf /tmp/agentctl-tools.tar -C /tmp/agentctl && python3 -I /tmp/agentctl/tools/run.py doctor --inside' || status=$?
+    # The SHA-256 of the token the host issued for this run (the helper returns the
+    # one it cached when the proxy first asked), so the sandbox can tell the real
+    # token from the proxy's look-alike placeholder. Empty if it cannot be had.
+    host_sha="$("$helper-read" 2>/dev/null | python3 -I -c 'import hashlib, sys
+t = sys.stdin.read().strip()
+print(hashlib.sha256(t.encode()).hexdigest() if t else "")')" || host_sha=""
+    [ -n "$host_sha" ] || echo "note: could not get the host's token; the github token check cannot compare" >&2
+    sbx exec "$name" -- env AGENT_HOST_TOKEN_SHA256="$host_sha" sh -c 'mkdir -p /tmp/agentctl && tar -xf /tmp/agentctl-tools.tar -C /tmp/agentctl && python3 -I /tmp/agentctl/tools/run.py doctor --inside' || status=$?
     exit "$status"
     ;;
   *)
