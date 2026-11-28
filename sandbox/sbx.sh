@@ -471,8 +471,12 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
     start "$harness" read base "$here/claude-settings.json" check
     # The checks run from a copy of the kit's tools put into the sandbox, so they
     # look at the boundary as the agent sees it.
+    # mktemp makes the file 0600, and `sbx cp` keeps that mode: inside the VM the
+    # agent user could not read it ("tar: Cannot open: Permission denied" on sbx
+    # v0.54.1). The bundle holds only the kit's public tools.
     bundle="$(mktemp)"
     tar -C "$kit" -cf "$bundle" tools
+    chmod 644 "$bundle"
     sbx cp "$bundle" "$name:/tmp/agentctl-tools.tar"
     rm -f "$bundle"
     status=0

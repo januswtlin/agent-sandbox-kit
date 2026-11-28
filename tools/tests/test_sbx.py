@@ -24,6 +24,9 @@ if [ "$1" = policy ] && [ -n "${SBX_POLICY:-}" ]; then
     allow) case "$*" in *--sandbox*) ;; *) echo "$preset $((count + 1))" > "$SBX_POLICY" ;; esac; exit 0 ;;
   esac
 fi
+if [ "$1" = cp ] && [ -n "${SBX_CP_MODES:-}" ]; then
+  python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$2" >> "$SBX_CP_MODES"
+fi
 case "$1" in
   ls) [ -n "${SBX_LIST:-}" ] && printf '%s\n' $SBX_LIST; exit 0 ;;
   exec)
@@ -243,6 +246,21 @@ class SbxTests(unittest.TestCase):
             self.assertNotEqual(run.returncode, 0, args)
             self.assertNotIn("create", self.verbs(calls), args)
 
+
+
+class CheckTests(unittest.TestCase):
+    """`agentctl check` hands the sandbox a tools bundle the agent user can read."""
+
+    setUp = SbxTests.setUp
+    agentctl = SbxTests.agentctl
+
+    def test_the_tools_bundle_is_readable_by_others_when_copied_in(self):
+        modes = self.tmp / "modes"
+        run, calls = self.agentctl("check", SBX_CP_MODES=str(modes))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertTrue(any(c.startswith("cp ") and "agentctl-tools.tar" in c for c in calls))
+        mode = int(modes.read_text().split()[-1], 8)
+        self.assertTrue(mode & 0o004, oct(mode))
 
 
 class SetupTests(unittest.TestCase):
