@@ -157,6 +157,19 @@ class SandboxCheckTests(unittest.TestCase):
         self.assertEqual(check({"GH_TOKEN": placeholder})[1], doctor.WARN)
         self.assertEqual(check({})[1], doctor.OK)
 
+    def test_helpers_recording_at_the_same_time_lose_no_hash(self):
+        import multiprocessing
+        with tempfile.TemporaryDirectory() as tmp:
+            record = Path(tmp) / "issued.sha256"
+            tokens = [f"ghs_{i:036d}" for i in range(40)]
+            ctx = multiprocessing.get_context("fork")
+            procs = [ctx.Process(target=apptoken.record_issued, args=(record, t)) for t in tokens]
+            for proc in procs:
+                proc.start()
+            for proc in procs:
+                proc.join()
+            self.assertEqual(len(apptoken.issued_hashes(record)), len(tokens))
+
     def test_every_token_handed_out_is_recorded_once_by_hash_never_in_clear(self):
         import hashlib
         with tempfile.TemporaryDirectory() as tmp:

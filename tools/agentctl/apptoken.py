@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import base64
 import calendar
+import fcntl
 import hashlib
 import json
 import os
@@ -144,15 +145,23 @@ def record_issued(path: str | Path, token: str, keep: int = 500) -> None:
     reveals nothing about it. Keeps the last `keep` distinct hashes."""
     path = Path(path)
     digest = hashlib.sha256(token.encode()).hexdigest()
-    old = path.read_text().split() if path.exists() else []
-    if digest in old:
-        return
-    lines = (old + [digest])[-keep:]
-    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as out:
-        out.write("\n".join(lines) + "\n")
-    os.replace(tmp, path)
+    # Two helpers of one repository can run at once; a lost update would drop a hash,
+    # and a dropped hash is a possible false "placeholder". So read-modify-write
+    # under an exclusive lock.
+    lock = os.open(path.with_name(path.name + ".lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        old = path.read_text().split() if path.exists() else []
+        if digest in old:
+            return
+        lines = (old + [digest])[-keep:]
+        tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as out:
+            out.write("\n".join(lines) + "\n")
+        os.replace(tmp, path)
+    finally:
+        os.close(lock)
 
 
 def issued_hashes(path: str | Path) -> list[str]:
