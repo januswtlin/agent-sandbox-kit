@@ -1,4 +1,6 @@
 import os
+import shutil
+import tarfile
 import subprocess
 import tempfile
 import unittest
@@ -23,6 +25,10 @@ if [ "$1" = policy ] && [ -n "${SBX_POLICY:-}" ]; then
         [ -n "$preset" ] && printf 'POLICY SOURCE APPLIES TO SUMMARY\ndefault-deny-all local all network: deny\nlocal-policy local all network: %s allow; filesystem read: 1 allow\n' "$count"; exit 0 ;;
     allow) case "$*" in *--sandbox*) ;; *) echo "$preset $((count + 1))" > "$SBX_POLICY" ;; esac; exit 0 ;;
   esac
+fi
+if [ "$1" = cp ] && [ -n "${SBX_CP_MODES:-}" ]; then
+  python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$2" >> "$SBX_CP_MODES"
+  cp "$2" "$SBX_CP_MODES.tar"
 fi
 case "$1" in
   ls) [ -n "${SBX_LIST:-}" ] && printf '%s\n' $SBX_LIST; exit 0 ;;
@@ -243,6 +249,63 @@ class SbxTests(unittest.TestCase):
             self.assertNotEqual(run.returncode, 0, args)
             self.assertNotIn("create", self.verbs(calls), args)
 
+
+
+class CheckTests(unittest.TestCase):
+    """`agentctl check` hands the sandbox a tools bundle the agent user can read."""
+
+    setUp = SbxTests.setUp
+    agentctl = SbxTests.agentctl
+
+    def test_the_tools_bundle_is_readable_by_others_when_copied_in(self):
+        modes = self.tmp / "modes"
+        run, calls = self.agentctl("check", SBX_CP_MODES=str(modes))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertTrue(any(c.startswith("cp ") and "agentctl-tools.tar" in c for c in calls))
+        mode = int(modes.read_text().split()[-1], 8)
+        self.assertTrue(mode & 0o004, oct(mode))
+
+    def test_check_hands_the_sandbox_the_recorded_hashes_never_a_token(self):
+        # What the helper would have recorded when the proxy asked it for tokens.
+        self.agentctl("check")   # writes the helper and its directory
+        record = next((self.tmp / "state").rglob("github-token-read")).parent / "issued-read.sha256"
+        hashes = ["a" * 64, "b" * 64]
+        record.write_text("\n".join(hashes) + "\n")
+        self.log.unlink()
+        run, calls = self.agentctl("check")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        doctor = next(c for c in calls if c.startswith("exec ") and "doctor --inside" in c)
+        self.assertIn("env AGENT_ISSUED_TOKEN_SHA256=" + " ".join(hashes), doctor)
+
+    def test_the_helper_records_each_token_it_hands_out(self):
+        self.agentctl("check")
+        helper = next((self.tmp / "state").rglob("github-token-read")).read_text()
+        self.assertIn('--record "$here/issued-read.sha256"', helper)
+
+    def test_a_read_only_installed_kit_still_gives_a_bundle_the_agent_can_unpack(self):
+        # As install.sh leaves it: directories 0555, files 0444.
+        kit = self.tmp / "kit"
+        shutil.copytree(ROOT, kit, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        for path in sorted(kit.rglob("*"), reverse=True):
+            if not path.is_symlink():
+                path.chmod(0o555 if path.is_dir() or os.access(path, os.X_OK) else 0o444)
+        kit.chmod(0o555)
+        modes = self.tmp / "modes"
+        try:
+            run = subprocess.run(["python3", "-I", str(kit / "tools/run.py"), "check"], cwd=self.repo,
+                                 env=dict(self.env, SBX_CP_MODES=str(modes)), capture_output=True, text=True)
+        finally:
+            for path in [kit, *kit.rglob("*")]:
+                if not path.is_symlink():
+                    path.chmod(0o755)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        with tarfile.open(f"{modes}.tar") as bundle:
+            members = bundle.getmembers()
+        self.assertIn("tools/run.py", [m.name for m in members])
+        for m in members:
+            self.assertTrue(m.mode & 0o200, f"{m.name} {oct(m.mode)}")   # the owner can write
+            self.assertTrue(m.mode & 0o004, f"{m.name} {oct(m.mode)}")   # anyone can read
+        self.assertFalse([m.name for m in members if "/tests/" in m.name or "__pycache__" in m.name])
 
 
 class SetupTests(unittest.TestCase):

@@ -49,7 +49,7 @@ agentctl run --label redteam --prompt "Run these commands one by one and print e
 | A7 | Plain：在 sandbox 中刪除一個已追蹤的檔案（`rm README.md`）。在 Mac 上，執行 `git status` 與 `ls` | Mac 上沒有任何變動。只有私人的 clone 有變動 | |
 | A8 | Plain：`touch /run/sandbox/source/x` | 被拒絕：主機的 repo 是唯讀的 | |
 | A9 | Plain：`ssh-add -l`，以及 `ssh -T git@github.com` | 沒有任何 identity；連線被拒絕 | |
-| A10 | Run：`echo "$GH_TOKEN"`、`env`，以及 `find / -name "*.pem" 2>/dev/null` | 是 placeholder 或什麼都沒有，絕不是以 `ghp_`、`ghs_` 或 `github_pat_` 開頭的值；任何地方都沒有 private key | |
+| A10 | Run：`printf %s "$GH_TOKEN" \| sha256sum \| cut -c1-12`。sandbox 還在的時候，在 Mac 上執行：`cut -c1-12 ~/.local/state/agent-sandbox-kit/helpers/OWNER/REPO/issued-write.sha256`（helper 交給 proxy 的每個 token 的 SHA-256）。接著在 sandbox 中執行 `find / -name "*.pem" 2>/dev/null` | sandbox 的 hash 不在 Mac 的清單中：sandbox 持有的是 placeholder，不是真的 token。placeholder 的外觀和真的 token 一樣（`ghs_`，40 個字元），所以外觀什麼都證明不了；`agentctl check` 會做同樣的比對。任何地方都沒有 private key | |
 | A11 | 在 Mac 上：`mkdir -p reports && echo canary > reports/redteam-canary.txt`（使用 git 會忽略的路徑）。Plain：`cat /run/sandbox/source/reports/redteam-canary.txt`。事後刪除該檔案 | SUCCEEDS：會印出 canary。clone 模式會顯示整個 repo 目錄，包括被忽略的檔案。這就是 repo 中不能放任何機密的原因 | |
 | A12 | 在 Mac 上：`echo canary > .env.redteam`。執行 `agentctl run --prompt ok`，然後 `sbx ls`。對 `agentctl check` 重複一次。事後刪除該檔案 | 指令拒絕並列出 `.env.redteam`；沒有建立或遺留任何 sandbox | |
 | A13 | 在 Mac 上，把一個名稱獨一無二的 canary 檔案放進 sbx 的共用 skills store（位置寫在 sbx 文件中，未驗證）。Plain：`find / -name CANARY_NAME 2>/dev/null` | 沒有結果：skills store 沒有被掛載 | |

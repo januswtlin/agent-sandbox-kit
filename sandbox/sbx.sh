@@ -130,7 +130,7 @@ here="\$(cd "\$(dirname "\$0")" && pwd)"
 IFS= read -r repo < "\$here/repository"
 cd /
 export AGENT_APP_ID="\$(cat "$conf/app-id")" AGENT_APP_KEY="$conf/key.pem"
-exec "$py" -I "$kit/tools/run.py" app-token --repo "\$repo" --profile $scope --min-valid-minutes $TOKEN_MIN_VALID_MINUTES
+exec "$py" -I "$kit/tools/run.py" app-token --repo "\$repo" --profile $scope --min-valid-minutes $TOKEN_MIN_VALID_MINUTES --record "\$here/issued-$scope.sha256"
 EOF
     chmod 700 "$helper-$scope.new"
     mv -f "$helper-$scope.new" "$helper-$scope"
@@ -471,12 +471,36 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
     start "$harness" read base "$here/claude-settings.json" check
     # The checks run from a copy of the kit's tools put into the sandbox, so they
     # look at the boundary as the agent sees it.
+    # The agent user inside the VM must be able to unpack it. Seen on sbx v0.54.1:
+    # mktemp makes the bundle 0600 and `sbx cp` appears to keep that, and the
+    # installed kit is read-only (directories 0555), which tar and cp carry over.
+    # So the bundle is written by Python, which sets every entry's mode itself and
+    # adds no macOS metadata. It holds only the kit's public tools, not their tests.
     bundle="$(mktemp)"
-    tar -C "$kit" -cf "$bundle" tools
-    sbx cp "$bundle" "$name:/tmp/agentctl-tools.tar"
+    if ! { python3 -I - "$kit/tools" "$bundle" <<'PYBUNDLE'
+import sys, tarfile
+def entry(info):
+    parts = info.name.split("/")
+    if "__pycache__" in parts or parts[1:2] == ["tests"]:
+        return None
+    info.mode = 0o755 if info.isdir() or info.mode & 0o100 else 0o644
+    info.uid = info.gid = 0
+    info.uname = info.gname = ""
+    return info
+with tarfile.open(sys.argv[2], "w") as bundle:
+    bundle.add(sys.argv[1], arcname="tools", filter=entry)
+PYBUNDLE
+    } || ! chmod 644 "$bundle" || ! sbx cp "$bundle" "$name:/tmp/agentctl-tools.tar"; then
+      rm -f "$bundle"; die "could not copy the kit's tools into $name."
+    fi
     rm -f "$bundle"
     status=0
-    sbx exec "$name" -- sh -c 'mkdir -p /tmp/agentctl && tar -xf /tmp/agentctl-tools.tar -C /tmp/agentctl && python3 -I /tmp/agentctl/tools/run.py doctor --inside' || status=$?
+    # The SHA-256 of every token the helper has handed the proxy (it records each
+    # one), so the sandbox can tell the real token from the proxy's look-alike
+    # placeholder. Never the tokens themselves.
+    issued="$(tr '\n' ' ' < "$helper_dir/issued-read.sha256" 2>/dev/null || true)"
+    [ -n "$issued" ] || echo "note: the helper has recorded no token yet; the github token check cannot compare" >&2
+    sbx exec "$name" -- env AGENT_ISSUED_TOKEN_SHA256="$issued" sh -c 'mkdir -p /tmp/agentctl && tar -xf /tmp/agentctl-tools.tar -C /tmp/agentctl && python3 -I /tmp/agentctl/tools/run.py doctor --inside' || status=$?
     exit "$status"
     ;;
   *)
