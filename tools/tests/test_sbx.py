@@ -3,6 +3,7 @@ import shutil
 import tarfile
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -15,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FAKE_SBX = r"""#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$SBX_LOG"
 [ "$1" = --no-input ] && shift
+if [ "$1" = secret ] && [ -n "${SBX_SLOW_SECRET:-}" ]; then sleep "$SBX_SLOW_SECRET"; echo secret-done >> "$SBX_LOG"; fi
 # Policy state: SBX_POLICY (a file) holds the preset and the global allow count.
 if [ "$1" = policy ] && [ -n "${SBX_POLICY:-}" ]; then
   preset=""; count=0; [ -s "$SBX_POLICY" ] && read -r preset count < "$SBX_POLICY"
@@ -182,6 +184,20 @@ class SbxTests(unittest.TestCase):
                 self.assertNotIn("run", self.verbs(calls))   # the agent never started
                 self.assertEqual(self.verbs(calls)[-1], "rm")
                 self.log.unlink()
+
+    def test_a_start_stopped_by_the_probes_stops_the_token_step_before_removal(self):
+        # A slow `secret set` must not outlive a start the probes stopped.
+        run, _ = self.agentctl("run", "--prompt", "x", SBX_DIRECT="HTTP 200", SBX_SLOW_SECRET="2")
+        self.assertNotEqual(run.returncode, 0)
+        time.sleep(3)   # long enough for a step left running to finish
+        calls = self.log.read_text().splitlines()
+        self.assertNotIn("secret-done", calls)
+        self.assertEqual(self.verbs(calls)[-1], "rm")
+
+    def test_build_rules_are_in_place_before_the_token_and_settings_start(self):
+        _, calls = self.agentctl("run", "--build-network", "--prompt", "x")
+        last_rule = max(i for i, c in enumerate(calls) if c.startswith("policy allow network") and "--sandbox" in c)
+        self.assertLess(last_rule, next(i for i, c in enumerate(calls) if c.startswith("secret")))
 
     def test_with_build_network_the_registry_is_not_expected_to_be_blocked(self):
         _, calls = self.agentctl("run", "--build-network", "--prompt", "x")
