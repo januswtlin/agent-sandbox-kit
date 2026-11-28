@@ -63,6 +63,57 @@ class AppTokenTests(unittest.TestCase):
         self.assertFalse(apptoken._fresh(cached, "acme/app", "2", now=1000))
 
 
+class TokenRefreshTests(unittest.TestCase):
+    """The sbx proxy keeps the token it got until its next request; each must last that long."""
+
+    def setUp(self):
+        import time as _time
+        self.saved = (apptoken.make_jwt, apptoken._call, apptoken.CACHE_DIR)
+        self.tmp = tempfile.mkdtemp()
+        apptoken.CACHE_DIR = Path(self.tmp)
+        apptoken.make_jwt = lambda app_id, key, now=None: "jwt"
+        self.minted = 0
+
+        def fake_call(method, url, bearer, body=None):
+            if url.endswith("/installation"):
+                return {"id": 1}
+            self.minted += 1
+            expires = _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime(self.now + 3600))
+            return {"token": f"t{self.minted}", "expires_at": expires}
+        apptoken._call = fake_call
+
+    def tearDown(self):
+        apptoken.make_jwt, apptoken._call, apptoken.CACHE_DIR = self.saved
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def refreshes(self, min_valid, every=50 * 60, times=4):
+        start = 1_800_000_000
+        got = []
+        for i in range(times):
+            self.now = start + i * every
+            token = apptoken.installation_token("1", "key", "o/r", now=self.now, min_valid=min_valid)
+            cached = json.loads(next(Path(self.tmp).glob("*.json")).read_text())
+            got.append((self.now, token, cached["expires"]))
+        return got
+
+    def test_every_token_handed_to_the_proxy_lasts_until_its_next_request(self):
+        every = 50 * 60
+        for asked_at, _, expires in self.refreshes(min_valid=55 * 60, every=every):
+            self.assertGreater(expires, asked_at + every)
+
+    def test_with_the_old_five_minute_margin_a_token_expired_between_requests(self):
+        every = 50 * 60
+        expired = [asked for asked, _, expires in self.refreshes(min_valid=300, every=every) if expires <= asked + every]
+        self.assertTrue(expired)  # the bug this guards against
+
+    def test_within_its_margin_a_cached_token_is_reused(self):
+        self.now = 1_800_000_000
+        first = apptoken.installation_token("1", "key", "o/r", now=self.now, min_valid=55 * 60)
+        self.now += 60
+        self.assertEqual(apptoken.installation_token("1", "key", "o/r", now=self.now, min_valid=55 * 60), first)
+        self.assertEqual(self.minted, 1)
+
+
 class SandboxCheckTests(unittest.TestCase):
     def test_placeholders_are_not_mistaken_for_real_tokens(self):
         from agentctl import doctor

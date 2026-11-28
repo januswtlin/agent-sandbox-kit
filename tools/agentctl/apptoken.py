@@ -100,11 +100,15 @@ def _fresh(cached: dict, repo: str, app_id: str, now: float, margin: float = 300
 
 
 def installation_token(app_id: str, key_path: str | Path, repo: str, now: float | None = None,
-                       profile: str = "write", permissions: dict[str, str] | None = None) -> str:
-    """Return a token for the App's installation on `repo`, reusing a cached one while it is valid.
+                       profile: str = "write", permissions: dict[str, str] | None = None,
+                       min_valid: float = 300) -> str:
+    """Return a token for the App's installation on `repo`, reusing a cached one only while it
+    stays valid for at least `min_valid` seconds more.
 
     `permissions` narrows the token below what the App itself holds; `profile`
-    names that set and keeps its cache apart from the others.
+    names that set. A caller that holds on to the token until it next asks (the sbx
+    proxy, which asks every --refresh interval) must set `min_valid` above that
+    interval: a cached token with less left would expire before the next request.
     """
     if not valid_repo(repo):
         raise ValueError(f"not a repository name: {repo!r}")
@@ -112,7 +116,7 @@ def installation_token(app_id: str, key_path: str | Path, repo: str, now: float 
     CACHE = cache_path(repo, app_id, permissions)
     try:
         cached = json.loads(CACHE.read_text(encoding="utf-8"))
-        if _fresh(cached, repo, app_id, now):
+        if _fresh(cached, repo, app_id, now, margin=min_valid):
             return cached["token"]
     except (OSError, ValueError, KeyError):
         pass

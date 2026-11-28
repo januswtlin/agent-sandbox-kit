@@ -281,6 +281,11 @@ sbx ls
 sbx rm --force NAME
 ```
 
+sandbox 的 GitHub token 每 50 分鐘更換一次，所以一次執行要跑多久都可以。在 sandbox 裡，GitHub 的回應可以告訴你問題出在哪一邊：
+
+- **401**（`Bad credentials`）：token 已過期，或根本沒有被注入。代表更新機制沒有運作，是 kit 或 sbx 的問題，不是權限被拒。記下 sandbox 啟動後經過了多久，回報給維護者。
+- **403**：token 有效，但不被允許做這件事：`--read-only` 的 token 試圖 push、被 ruleset 擋下的 push、token 沒有的權限。這是邊界在正常運作，不要重試。
+
 現在請執行 [checklist](checklist-zh-TW.md)。這是唯一能知道邊界在你的 Mac 上是否成立的方法。
 
 ## 10. 僅使用 Codex 的路徑

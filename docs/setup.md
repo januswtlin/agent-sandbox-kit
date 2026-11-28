@@ -281,6 +281,11 @@ sbx ls
 sbx rm --force NAME
 ```
 
+The sandbox's GitHub token is replaced every 50 minutes, so a run can last as long as it needs. Inside a sandbox, an answer from GitHub tells you which side is at fault:
+
+- **401** (`Bad credentials`): the token has expired or none was injected. The refresh did not work; this is a fault of the kit or of sbx, not a refusal. Note the time since the sandbox started and report it.
+- **403**: the token is valid but not allowed to do this: a `--read-only` token pushing, a push the rulesets refuse, a permission the token does not have. That is the boundary doing its job; do not retry.
+
 Now run the [checklist](checklist.md). It is the only way to know the boundary holds on your Mac.
 
 ## 10. A Codex-only path
