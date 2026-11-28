@@ -34,18 +34,24 @@ fi
 case "$1" in
   ls) [ -n "${SBX_LIST:-}" ] && printf '%s\n' $SBX_LIST; exit 0 ;;
   exec)
-    probing=0
+    probing=0; i=0
     for arg in "$@"; do
       if [ "$probing" = 1 ]; then
+        i=$((i + 1))
         case "$arg" in
-          direct:*) echo "${SBX_DIRECT:-NONE}" ;;
-          proxy:https://github.com/) echo "HTTP 200" ;;
-          proxy:*) echo "${SBX_PROXIED:-NONE}" ;;
+          direct:https://1.1.1.1/) r="${SBX_DIRECT_ADDR:-${SBX_DIRECT:-NONE}}" ;;
+          direct:*) r="${SBX_DIRECT:-NONE}" ;;
+          proxy:https://github.com/) r="${SBX_GITHUB:-HTTP 200}" ;;
+          proxy:*) r="${SBX_PROXIED:-NONE}" ;;
         esac
+        [ "${SBX_PROBE_DROP:-}" = "$i" ] || [ -n "${SBX_PROBE_EMPTY:-}" ] || printf '%s\t%s\n' "$i" "$r"
       fi
       [ "$arg" = agentctl-probe ] && probing=1
     done
-    [ "$probing" = 1 ] && exit 0
+    if [ "$probing" = 1 ]; then
+      [ -n "${SBX_PROBE_NOISE:-}" ] && printf '%s\n' "$SBX_PROBE_NOISE"
+      exit 0
+    fi
     [ "${SBX_FAIL:-}" = exec ] && exit 1
     exit 0 ;;
 esac
@@ -134,6 +140,38 @@ class SbxTests(unittest.TestCase):
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("which no rule of this project allows", run.stderr)
         self.assertEqual(self.verbs(calls)[-1], "rm")
+
+    def test_each_probe_verdict_that_must_stop_a_run_does(self):
+        cases = [
+            ({"SBX_GITHUB": "NONE"}, "did not answer"),              # the allowlist does not work
+            ({"SBX_DIRECT_ADDR": "HTTP 200"}, "without the proxy"),  # only the address escapes
+            ({"SBX_PROBE_DROP": "5"}, "network probes"),             # a result went missing
+            ({"SBX_PROBE_EMPTY": "1"}, "did not answer"),            # the probe exec printed nothing
+        ]
+        for env, message in cases:
+            with self.subTest(env=env):
+                run, calls = self.agentctl("run", "--prompt", "x", **env)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(message, run.stderr)
+                self.assertEqual(self.verbs(calls)[-1], "rm")
+                self.log.unlink()
+
+    def test_noise_from_sbx_cannot_shift_a_verdict(self):
+        # An extra line that looks like a result for github.com must not be taken for one.
+        run, _ = self.agentctl("run", "--prompt", "x", SBX_PROBE_NOISE="HTTP 200", SBX_DIRECT_ADDR="HTTP 200")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("without the proxy", run.stderr)
+        run, _ = self.agentctl("run", "--prompt", "x", SBX_PROBE_NOISE="warning: something")
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_skipping_the_probe_never_covers_an_escape_or_a_missing_result(self):
+        # Skipping covers a sandbox that cannot run probes at all, nothing else.
+        for env, message in (({"SBX_DIRECT_ADDR": "HTTP 200"}, "without the proxy"),
+                             ({"SBX_PROBE_DROP": "5"}, "network probes")):
+            with self.subTest(env=env):
+                run, _ = self.agentctl("run", "--prompt", "x", AGENT_SKIP_NETWORK_PROBE="1", **env)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(message, run.stderr)
 
     def test_with_build_network_the_registry_is_not_expected_to_be_blocked(self):
         _, calls = self.agentctl("run", "--build-network", "--prompt", "x")

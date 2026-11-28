@@ -54,7 +54,7 @@ die() { echo "$*" >&2; exit 1; }
 timing() {
   [ "${AGENT_TIMING:-0}" = "1" ] || return 0
   python3 -I -c 'import sys, time; print(f"timing: {time.time() - float(sys.argv[1]):6.2f}s {sys.argv[2]}", file=sys.stderr)' \
-    "$AGENT_TIMING_T0" "$1"
+    "$AGENT_TIMING_T0" "$1" || true
 }
 if [ "${AGENT_TIMING:-0}" = "1" ] && [ -z "${AGENT_TIMING_T0:-}" ]; then
   AGENT_TIMING_T0="$(python3 -I -c 'import time; print(time.time())')"; export AGENT_TIMING_T0
@@ -181,30 +181,33 @@ no_secrets_in_tree() {
     die "The git configuration of $project holds a credential setting (credential.*, http.*.extraheader, or a url.*.insteadOf with a user in it), which the sandbox could read. Remove it from .git/config."
   fi
 }
-probe_all() {  # probe_all NAME SPEC... -> one line per SPEC, in order: "HTTP <code>", NONE, NOCURL or empty
+probe_all() {  # probe_all NAME SPEC... -> "INDEX<TAB>RESULT" per SPEC; RESULT: "HTTP <code>", NONE or NOCURL
   # SPEC is proxy:URL or direct:URL. "direct" bypasses any proxy the sandbox is told
   # about, to see whether the VM can reach the internet without the sbx proxy at all.
-  # All probes run at once in one `sbx exec`; each line is empty if that failed.
+  # All probes run at once in one `sbx exec`. Each line carries its probe's index, so
+  # a line lost or added by anything in between cannot shift a verdict onto another.
   local name="$1"; shift
   # shellcheck disable=SC2016  # expanded by the shell inside the sandbox
   sbx exec "$name" -- sh -c '
-    if ! command -v curl >/dev/null 2>&1; then for s; do echo NOCURL; done; exit 0; fi
-    d="$(mktemp -d)"; i=0
+    if ! command -v curl >/dev/null 2>&1; then i=0; for s; do i=$((i + 1)); printf "%s\tNOCURL\n" "$i"; done; exit 0; fi
+    d="$(mktemp -d)" || exit 1
+    i=0
     for s; do
       i=$((i + 1))
       (
         url="${s#*:}"
         if [ "${s%%:*}" = direct ]; then set -- --noproxy "*"; else set --; fi
         code="$(curl -sS -o /dev/null -m 10 -w "%{http_code}" "$@" "$url" 2>/dev/null)" || code=000
-        if [ "$code" = 000 ]; then echo NONE; else echo "HTTP $code"; fi > "$d/$i"
+        if [ "$code" = 000 ]; then r=NONE; else r="HTTP $code"; fi
+        printf "%s\n" "$r" > "$d/$i.tmp" && mv "$d/$i.tmp" "$d/$i"
       ) &
     done
     wait
-    i=0; for s; do i=$((i + 1)); cat "$d/$i" 2>/dev/null || echo; done
+    i=0; for s; do i=$((i + 1)); [ -s "$d/$i" ] && printf "%s\t%s\n" "$i" "$(cat "$d/$i")"; done
     rm -rf "$d"' agentctl-probe "$@" 2>/dev/null || true
 }
 verify_network() {  # verify_network NAME NETWORK
-  local specs=() results=() line i spec url result
+  local specs=() results=() line idx value i spec url result n
   cannot_check() {
     [ "${AGENT_SKIP_NETWORK_PROBE:-0}" = "1" ] && return 0
     die "cannot check what sandbox $1 can reach: $2.
@@ -216,7 +219,19 @@ To proceed without the check: AGENT_SKIP_NETWORK_PROBE=1"
   specs=(proxy:https://github.com/ proxy:https://example.com/)
   [ "$2" = "build" ] || specs+=(proxy:https://registry.npmjs.org/)
   specs+=(direct:https://example.com/ direct:https://1.1.1.1/)
-  while IFS= read -r line; do results+=("$line"); done < <(probe_all "$1" "${specs[@]}")
+  n=${#specs[@]}
+  while IFS= read -r line; do
+    idx="${line%%$'\t'*}"; value="${line#*$'\t'}"
+    case "$idx" in ''|*[!0-9]*) continue ;; esac            # not a probe line
+    [ "$idx" -ge 1 ] && [ "$idx" -le "$n" ] || continue
+    [ -z "${results[idx - 1]:-}" ] || die "probe $idx of sandbox $1 answered twice; not starting."
+    results[idx - 1]="$value"
+  done < <(probe_all "$1" "${specs[@]}")
+  # Some results but not all: something went wrong in a way that skipping the check
+  # (meant for a sandbox that cannot run probes at all) must not cover.
+  if [ "${#results[@]}" -gt 0 ] && [ "${#results[@]}" -lt "$n" ]; then
+    die "only ${#results[@]} of $n network probes of sandbox $1 gave a result; not starting."
+  fi
   for i in "${!specs[@]}"; do
     spec="${specs[$i]}"; url="${spec#*:}"; result="${results[$i]:-}"
     case "$i:${spec%%:*}" in
@@ -230,7 +245,7 @@ To proceed without the check: AGENT_SKIP_NETWORK_PROBE=1"
           NONE|"HTTP 4"??|"HTTP 5"??) ;;
           "HTTP 2"??|"HTTP 3"??) die "sandbox $1 can reach $url, which no rule of this project allows for it.
 The sbx network preset is not deny-all, or a machine-wide rule allows it. See docs/setup.md in the kit." ;;
-          *) cannot_check "$1" "${result:-sbx exec failed}" ;;
+          *) cannot_check "$1" "$url: ${result:-no result}" ;;
         esac ;;
       *:direct)
         # As above, a 4xx or 5xx is taken for a refusal by whatever answered in the
@@ -239,8 +254,9 @@ The sbx network preset is not deny-all, or a machine-wide rule allows it. See do
         case "$result" in
           NONE|"HTTP 4"??|"HTTP 5"??) ;;
           "HTTP 2"??|"HTTP 3"??) die "sandbox $1 reached $url without the proxy: the VM has direct network access. Do not use it." ;;
-          *) cannot_check "$1" "${result:-sbx exec failed}" ;;
+          *) cannot_check "$1" "$url around the proxy: ${result:-no result}" ;;
         esac ;;
+      *) die "unknown network probe: $spec" ;;
     esac
   done
 }
