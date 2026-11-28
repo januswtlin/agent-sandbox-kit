@@ -24,6 +24,7 @@ All commands go through the `agentctl` launcher.
 | `agentctl setup` | Once per Mac. Locks Docker Sandboxes down: SSH agent forwarding off, shared skills off, a deny-all network preset, the base allowlist. |
 | `agentctl run [claude\|codex\|ollama]` | Run from inside a repository. Starts a fresh sandbox for it and opens a shell in it; you start the agent there. `--agent` goes straight into the agent, `--prompt TEXT` runs it unattended. The sandbox is removed when the run ends. |
 | `agentctl check [HARNESS]` | Starts a fresh sandbox, runs the boundary checks from inside it, removes it. |
+| `agentctl github-check OWNER/REPO` | On a throwaway repository only: tries, with the `write` and the `read` token, what the checklist's sections C and D say an agent must and must not be able to do on GitHub, then removes what it made. |
 | `agentctl doctor` | Checks this Mac's hygiene: repository location, Full Disk Access, backup, Docker Sandboxes installed, agent CLIs on the host. |
 
 `agentctl run` refuses an origin that is not a plain GitHub URL, a URL with credentials in it, and a repository whose git config sets an `http.*extraheader`. Ollama is allowed per sandbox, only for `agentctl run ollama`.

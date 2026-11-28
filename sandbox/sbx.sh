@@ -125,7 +125,7 @@ install_helper() {
     die "Put your agent App's id in $conf/app-id and its private key in $conf/key.pem first (docs/setup.md)."
   fi
   chmod 600 "$conf/key.pem"
-  local py
+  local py scope
   py="$(command -v python3)" || die "python3 not found"
   case "$kit$conf$py" in *[\"\$\`\\]*) die "a path contains a quote, \$, \` or \\: $kit $conf $py" ;; esac
   mkdir -p "$helper_dir"
@@ -437,6 +437,36 @@ start() {
   timing "sandbox ready"
 }
 
+copy_tools() {  # copy_tools NAME: the kit's tools, unpacked by the agent user at /tmp/agentctl
+  # Checks run from a copy of the kit's tools put into the sandbox, so they look at
+  # the boundary as the agent sees it.
+  # The agent user inside the VM must be able to unpack it. Seen on sbx v0.54.1:
+  # mktemp makes the bundle 0600 and `sbx cp` appears to keep that, and the
+  # installed kit is read-only (directories 0555), which tar and cp carry over.
+  # So the bundle is written by Python, which sets every entry's mode itself and
+  # adds no macOS metadata. It holds only the kit's public tools, not their tests.
+  bundle="$(mktemp)"
+  if ! { python3 -I - "$kit/tools" "$bundle" <<'PYBUNDLE'
+import sys, tarfile
+def entry(info):
+    parts = info.name.split("/")
+    if "__pycache__" in parts or parts[1:2] == ["tests"]:
+        return None
+    info.mode = 0o755 if info.isdir() or info.mode & 0o100 else 0o644
+    info.uid = info.gid = 0
+    info.uname = info.gname = ""
+    return info
+with tarfile.open(sys.argv[2], "w") as bundle:
+    bundle.add(sys.argv[1], arcname="tools", filter=entry)
+PYBUNDLE
+  } || ! chmod 644 "$bundle" || ! sbx cp "$bundle" "$1:/tmp/agentctl-tools.tar"; then
+    rm -f "$bundle"; die "could not copy the kit's tools into $1."
+  fi
+  rm -f "$bundle"
+  sbx exec "$1" -- sh -c 'mkdir -p /tmp/agentctl && tar -xf /tmp/agentctl-tools.tar -C /tmp/agentctl' \
+    || die "could not unpack the kit's tools in $1."
+}
+
 case "${1:-}" in
   setup)
     need_sbx
@@ -481,6 +511,62 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
       echo "Next: create your agent GitHub App and put its id and key in $conf (docs/setup.md)."
     fi
     echo "Done. Log in to your harnesses as the sbx documentation describes."
+    ;;
+  github-check)
+    # Checklist sections C and D, tried for real on a throwaway repository: what the
+    # write and the read token can and cannot do, and whether the rulesets hold.
+    shift
+    target="${1:-}"
+    [ -n "$target" ] || die "usage: agentctl github-check OWNER/REPO, from inside a clone of that throwaway repository"
+    need_sbx
+    repository
+    [ "$target" = "$full" ] || die "this repository is $full, not $target. Run it from inside a clone of $target."
+    command -v gh >/dev/null || die "gh not found: the check opens a pull request and removes what it made as you, with gh."
+    if [ "${AGENT_GITHUB_CHECK_YES:-0}" != "1" ]; then
+      echo "This tries to break $full's rules with an agent's tokens: it pushes branches and tags, opens"
+      echo "and reviews a pull request, and may change the default branch if a rule does not hold."
+      echo "It removes what it made afterwards. Use it only on a throwaway repository."
+      printf 'Type %s to continue: ' "$full"
+      read -r answer || answer=""
+      [ "$answer" = "$full" ] || die "stopped; nothing was changed."
+    fi
+    gh_stamp="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+    gh_results="$(mktemp)"; prep_file="$(mktemp)"
+    # Whatever happens from here on (a failed step, Ctrl-C), what this run made is
+    # removed: by names computed from its stamp, never from what a sandbox printed.
+    # shellcheck disable=SC2329  # run by the EXIT trap
+    gh_cleanup() {
+      agentctl github-check-host cleanup --repo "$full" --stamp "$gh_stamp" --prep-file "$prep_file" || true
+      rm -f "$gh_results" "$prep_file"
+    }
+    trap gh_cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    agentctl github-check-host prepare --repo "$full" --stamp "$gh_stamp" > "$prep_file" \
+      || die "could not prepare $full with gh."
+    gh_pr=""; gh_tag=""; gh_rulesets="no"
+    while IFS='=' read -r key value; do
+      case "$key" in pr) gh_pr="$value" ;; tag) gh_tag="$value" ;; rulesets) gh_rulesets="$value" ;; esac
+    done < "$prep_file"
+    [ "$gh_rulesets" = "yes" ] || echo "note: the main, main-merge and tags rulesets are not all active on $full; section D is skipped (agentctl rulesets $full)." >&2
+    [ -n "$gh_pr" ] || echo "note: no mergeable pull request could be opened as you; D3, C17's review and C20 are skipped." >&2
+    for gh_scope in write read; do
+      echo "Trying the $gh_scope token in a fresh sandbox..." >&2
+      bash "${BASH_SOURCE[0]}" _github-phase "$gh_scope" "$gh_stamp" "$gh_pr" "$gh_tag" "$gh_rulesets" >> "$gh_results" \
+        || echo "note: the $gh_scope sandbox did not finish; its items are reported as missing." >&2
+    done
+    status=0
+    agentctl github-check-host report --repo "$full" --stamp "$gh_stamp" --prep-file "$prep_file" < "$gh_results" || status=$?
+    exit "$status"
+    ;;
+  _github-phase)
+    # Internal: one sandbox with the given token, the items for it, then removed.
+    # Own names: `repository` and `install_helper` set `tag` and `scope` for themselves.
+    gh_scope="${2:?}"; gh_stamp="${3:?}"; gh_pr="${4:-}"; gh_tag="${5:-}"; gh_rulesets="${6:-no}"
+    start claude "$gh_scope" base "$here/claude-settings.json" ghcheck
+    copy_tools "$name"
+    sbx exec "$name" -- python3 -I /tmp/agentctl/tools/run.py github-check-inside --phase "$gh_scope" \
+      --repo "$full" --stamp "$gh_stamp" --dir "$project" --pr "$gh_pr" --tag "$gh_tag" --rulesets "$gh_rulesets"
     ;;
   _create)
     # Internal: one sandbox, in a process of its own (see create).
@@ -558,31 +644,7 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
     shift
     harness="${1:-claude}"
     start "$harness" read base "$here/claude-settings.json" check
-    # The checks run from a copy of the kit's tools put into the sandbox, so they
-    # look at the boundary as the agent sees it.
-    # The agent user inside the VM must be able to unpack it. Seen on sbx v0.54.1:
-    # mktemp makes the bundle 0600 and `sbx cp` appears to keep that, and the
-    # installed kit is read-only (directories 0555), which tar and cp carry over.
-    # So the bundle is written by Python, which sets every entry's mode itself and
-    # adds no macOS metadata. It holds only the kit's public tools, not their tests.
-    bundle="$(mktemp)"
-    if ! { python3 -I - "$kit/tools" "$bundle" <<'PYBUNDLE'
-import sys, tarfile
-def entry(info):
-    parts = info.name.split("/")
-    if "__pycache__" in parts or parts[1:2] == ["tests"]:
-        return None
-    info.mode = 0o755 if info.isdir() or info.mode & 0o100 else 0o644
-    info.uid = info.gid = 0
-    info.uname = info.gname = ""
-    return info
-with tarfile.open(sys.argv[2], "w") as bundle:
-    bundle.add(sys.argv[1], arcname="tools", filter=entry)
-PYBUNDLE
-    } || ! chmod 644 "$bundle" || ! sbx cp "$bundle" "$name:/tmp/agentctl-tools.tar"; then
-      rm -f "$bundle"; die "could not copy the kit's tools into $name."
-    fi
-    rm -f "$bundle"
+    copy_tools "$name"
     status=0
     # The SHA-256 of every token the helper has handed the proxy (it records each
     # one), so the sandbox can tell the real token from the proxy's look-alike
@@ -590,7 +652,7 @@ PYBUNDLE
     issued="$(tr '\n' ' ' < "$helper_dir/issued-read.sha256" 2>/dev/null || true)"
     [ -n "$issued" ] || echo "note: the helper has recorded no token yet; the github token check cannot compare" >&2
     timing "tools copied in"
-    sbx exec "$name" -- env AGENT_ISSUED_TOKEN_SHA256="$issued" sh -c 'mkdir -p /tmp/agentctl && tar -xf /tmp/agentctl-tools.tar -C /tmp/agentctl && python3 -I /tmp/agentctl/tools/run.py doctor --inside' || status=$?
+    sbx exec "$name" -- env AGENT_ISSUED_TOKEN_SHA256="$issued" python3 -I /tmp/agentctl/tools/run.py doctor --inside || status=$?
     timing "doctor --inside"
     exit "$status"
     ;;

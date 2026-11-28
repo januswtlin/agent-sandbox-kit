@@ -407,6 +407,91 @@ class CheckTests(unittest.TestCase):
         self.assertFalse([m.name for m in members if "/tests/" in m.name or "__pycache__" in m.name])
 
 
+FAKE_GH = r"""#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GH_LOG"
+case "$*" in
+  *.permissions.admin*) echo "${GH_ADMIN:-true}" ;;
+  *.default_branch*) echo main ;;
+  *rulesets*) echo "main main-merge tags" ;;
+  *.object.sha*) echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
+  *"pulls --method POST"*) echo 12 ;;
+  *.mergeable*) echo true ;;
+  *"state=open&head="*"-pr "*) echo 12 ;;
+  *git/ref/tags/*) echo "HTTP 404" >&2; exit 1 ;;
+  *) echo "{}" ;;
+esac
+"""
+
+
+class GithubCheckTests(unittest.TestCase):
+    """`agentctl github-check` against a fake sbx and a fake gh."""
+
+    agentctl = SbxTests.agentctl
+    verbs = SbxTests.verbs
+
+    def setUp(self):
+        SbxTests.setUp(self)
+        self.with_gh()   # always: the tests must never reach a real gh
+
+    def with_gh(self):
+        gh = self.tmp / "bin" / "gh"
+        gh.write_text(FAKE_GH)
+        gh.chmod(0o755)
+        self.gh_log = self.tmp / "gh.log"
+        self.env["GH_LOG"] = str(self.gh_log)
+
+    def gh_calls(self):
+        return self.gh_log.read_text().splitlines() if self.gh_log.exists() else []
+
+    def test_it_refuses_a_repository_other_than_the_one_named(self):
+        run, calls = self.agentctl("github-check", "o/other", AGENT_GITHUB_CHECK_YES="1")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("not o/other", run.stderr)
+        self.assertFalse(calls)
+        self.assertFalse(self.gh_calls())
+
+    def test_without_the_repository_typed_back_nothing_is_changed(self):
+        run = subprocess.run(["python3", "-I", str(ROOT / "tools/run.py"), "github-check", "o/r"], cwd=self.repo,
+                             env=self.env, input="yes\n", capture_output=True, text=True)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("nothing was changed", run.stderr)
+        self.assertFalse(self.gh_calls())
+        self.assertFalse(self.log.exists())
+
+    def test_it_tries_the_write_token_then_the_read_token_and_cleans_up(self):
+        run, calls = self.agentctl("github-check", "o/r", AGENT_GITHUB_CHECK_YES="1")
+        secrets = [c for c in calls if c.startswith("secret")]
+        self.assertEqual(len(secrets), 2)
+        self.assertIn("github-token-write", secrets[0])
+        self.assertIn("github-token-read", secrets[1])
+        inside = [c for c in calls if "github-check-inside" in c]
+        self.assertEqual([("--phase write" in c, "--phase read" in c) for c in inside], [(True, False), (False, True)])
+        self.assertIn("--pr 12", inside[0])
+        self.assertIn("--rulesets yes", inside[0])
+        self.assertEqual(sum(c.startswith("rm --force") for c in calls), 2)   # both sandboxes removed
+        gh = self.gh_calls()
+        self.assertTrue(any("pulls/12 --method PATCH" in c for c in gh))   # the pull request closed
+        self.assertTrue(any("--method DELETE" in c for c in gh))
+        # The fake sandbox reports nothing, so every item is missing: a failure.
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("no result", run.stdout)
+
+
+class GithubCheckCleanupTests(GithubCheckTests):
+    def test_what_was_made_is_removed_even_when_a_sandbox_cannot_start(self):
+        run, calls = self.agentctl("github-check", "o/r", AGENT_GITHUB_CHECK_YES="1", SBX_FAIL="create")
+        self.assertNotEqual(run.returncode, 0)
+        gh = self.gh_calls()
+        self.assertTrue(any("refs/heads/agentctl-check/" in c and "--method DELETE" in c for c in gh))
+        self.assertTrue(any("pulls/12 --method PATCH" in c for c in gh))
+        self.assertFalse(any("heads/main" in c and "DELETE" in c for c in gh))
+
+    # The inherited tests run once in the parent class.
+    test_it_refuses_a_repository_other_than_the_one_named = None
+    test_without_the_repository_typed_back_nothing_is_changed = None
+    test_it_tries_the_write_token_then_the_read_token_and_cleans_up = None
+
+
 class SetupTests(unittest.TestCase):
     """`agentctl setup` against a fake sbx: deny-all without a prompt, never a preset sbx picked."""
 
