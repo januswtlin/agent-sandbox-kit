@@ -19,7 +19,8 @@ if [ "$1" = policy ] && [ -n "${SBX_POLICY:-}" ]; then
     reset) [ "${SBX_FAIL:-}" = reset ] && exit 1; : > "$SBX_POLICY"; exit 0 ;;
     init) if [ -n "$preset" ]; then echo "error: global network policy is already initialized; reset it first to change it" >&2; exit 1; fi
           c=0; [ "$3" = balanced ] && c=195; echo "$3 $c" > "$SBX_POLICY"; exit 0 ;;
-    ls) [ -n "$preset" ] && printf 'POLICY SOURCE APPLIES TO SUMMARY\ndefault-deny-all local all network: deny\nlocal-policy local all network: %s allow; filesystem read: 1 allow\n' "$count"; exit 0 ;;
+    ls) [ "$preset" = allow-all ] && { printf 'POLICY SOURCE APPLIES TO SUMMARY\nlocal-policy local all network: allow all\n'; exit 0; }
+        [ -n "$preset" ] && printf 'POLICY SOURCE APPLIES TO SUMMARY\ndefault-deny-all local all network: deny\nlocal-policy local all network: %s allow; filesystem read: 1 allow\n' "$count"; exit 0 ;;
     allow) case "$*" in *--sandbox*) ;; *) echo "$preset $((count + 1))" > "$SBX_POLICY" ;; esac; exit 0 ;;
   esac
 fi
@@ -309,6 +310,14 @@ class SetupTests(unittest.TestCase):
         run, calls = self.agentctl("setup")
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(len(self.global_allows(calls)), self.hosts)
+
+
+    def test_a_listing_the_kit_cannot_count_stops_setup(self):
+        self.preset("allow-all", 0)
+        run, calls = self.agentctl("setup")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("preset is unknown", run.stderr)
+        self.assertFalse(self.global_allows(calls))
 
 
 if __name__ == "__main__":

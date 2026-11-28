@@ -220,11 +220,18 @@ host_count() {  # host_count FILE: the hosts allow_hosts would add
 global_allow_count() {  # network allow rules that apply to all sandboxes, per `sbx policy ls`
   local listing
   listing="$(sbx policy ls)" || return 1
-  echo "$listing" | awk '$2 == "local" && $3 == "all" { if (match($0, /network: [0-9]+ allow/)) { split(substr($0, RSTART, RLENGTH), f, " "); n += f[2] } } END { print n + 0 }'
+  # Fails closed: a network summary in any other form (allow-all, say) is not a count.
+  echo "$listing" | awk '
+    $2 == "local" && $3 == "all" && /network:/ {
+      if (match($0, /network: [0-9]+ allow/)) { split(substr($0, RSTART, RLENGTH), f, " "); n += f[2] }
+      else if ($0 !~ /network: deny/) bad = 1
+    }
+    END { if (bad) exit 1; print n + 0 }'
 }
 daemon_ready() {  # the daemon answers again after a restart or reset
   local _
-  for _ in $(seq 1 30); do sbx policy ls >/dev/null 2>&1 && return 0; sleep 1; done
+  # `sbx ls`, not `policy ls`: right after a reset there is no policy to list.
+  for _ in $(seq 1 30); do sbx ls >/dev/null 2>&1 && return 0; sleep 1; done
   return 1
 }
 
