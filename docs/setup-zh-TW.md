@@ -285,7 +285,7 @@ prompt 很長時，把它放進 Mac 上的一個檔案，改用 `--prompt-file F
 
 **MCP server。** `--mcp NAME` 每個 server 給一次，會接上你在 Mac 上用 `sbx mcp add` 登記過的 MCP server：kit 會把 `--static-mcp NAME` 傳給 `sbx create`。Docker 的文件記載的是 `sbx run` 的這個旗標；`sbx create` 是否接受它，還沒驗證。名稱只能用 a-z、0-9 和 `-`，最多 40 個字元。用 `--mcp` 給的 MCP server 在 sandbox 之外、在 Mac 上執行，使用你的權限以及它自己持有的 credential，`--no-token` 不會影響這些：它的工具能做的事，agent 都能透過它們做到。只接上你願意讓 agent 使用其每一個工具的 server。
 
-**交回的檔案。** 執行留在 sandbox 中 `/tmp/agentctl-output/` 的東西，會在執行結束時（任何模式）、sandbox 被移除之前複製到 Mac。目的地是 `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/LABEL-HARNESS-STAMP.out/`，就在這次執行的 log 旁邊，執行會印出 `output: <path>`。複製過來的只是資料，不會有任何東西執行它。sandbox 透過 `sbx exec NAME -- tar -C /tmp/agentctl-output -cf - .` 的輸出，把資料夾以 tar archive 送出，由 kit 自己在 Mac 上解開，所以 `sbx` 不會在 Mac 上寫入任何東西：只接受一般檔案和資料夾，絕不接受絕對路徑或含有 `..` 的路徑，放進一個只有你能讀取的新資料夾（mode 700），每個檔案都是 mode 600。archive 裡的其他東西（例如 symbolic link、hard link 或 device）會被略過並發出警告。輸出最多 50 MB：kit 先問 sandbox 的 `du`，再在資料送達時計算 byte 數，真正把關的是後者；超過上限時什麼都不保留。複製最多花 120 秒（`AGENT_OUTPUT_TIMEOUT`），複製期間或之後移除 sandbox 期間收到的 signal，都不會中斷移除。複製失敗只是警告，不會改變執行的結束狀態。sandbox 中沒有這個資料夾時，不會複製任何東西。複製期間 sandbox 仍持有它的 token：kit 不知道有哪個 sbx 指令能從執行中的 sandbox 收回 secret。`sbx exec` 是否原封不動地傳遞二進位輸出，還沒驗證（checklist A33）。
+**交回的檔案。** 執行留在 sandbox 中 `/tmp/agentctl-output/` 的東西，會在執行結束時（任何模式）、sandbox 被移除之前複製到 Mac。目的地是 `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/LABEL-HARNESS-STAMP.out/`，就在這次執行的 log 旁邊，執行會印出 `output: <path>`。複製過來的只是資料，不會有任何東西執行它。sandbox 透過 `sbx exec NAME -- tar -C /tmp/agentctl-output -cf - .` 的輸出，把資料夾以 tar archive 送出，由 kit 自己在 Mac 上解開，所以 `sbx` 不會在 Mac 上寫入任何東西：只接受一般檔案和資料夾，絕不接受絕對路徑或含有 `..` 的路徑，放進一個只有你能讀取的新資料夾（mode 700），每個檔案都是 mode 600。archive 裡的其他東西（例如 symbolic link、hard link 或 device）會被略過並發出警告。輸出最多 50 MB：kit 先問 sandbox 的 `du`，再在資料送達時計算 byte 數，真正把關的是後者；超過上限時什麼都不保留。複製最多花 120 秒（`AGENT_OUTPUT_TIMEOUT`），複製期間或之後移除 sandbox 期間收到的 signal，都不會中斷移除。移除本身最多花 120 秒（`AGENT_RM_TIMEOUT`）；超過時會被停止，並警告你執行 `agentctl clean`。複製失敗只是警告，不會改變執行的結束狀態。sandbox 中沒有這個資料夾時，不會複製任何東西。複製期間 sandbox 仍持有它的 token：kit 不知道有哪個 sbx 指令能從執行中的 sandbox 收回 secret。`sbx exec` 是否原封不動地傳遞二進位輸出，還沒驗證（checklist A33）。
 
 **JSON。** 搭配 `--prompt` 或 `--prompt-file` 時，`--json` 會在 sandbox 移除之後，在 stdout 印出剛好一行 JSON。指令印出的其他東西都到 stderr：
 
@@ -293,7 +293,7 @@ prompt 很長時，把它放進 Mac 上的一個檔案，改用 `--prompt-file F
 {"sandbox": "ag-...", "harness": "claude", "label": "run", "token": true, "log": "/Users/.../run-claude-....log", "output": null, "status": 0}
 ```
 
-使用 `--no-token` 時 `token` 是 `false`。`output` 是交回檔案所在的資料夾，或 `null`。`status` 是執行的結束狀態，指令本身也以它結束。不論執行如何結束都會印出這一行：啟動失敗時、被 signal 停止時（signal 會轉送下去，並先移除 sandbox），以及在 sandbox 命名之前就被拒絕時，例如選項錯誤或缺少 App；這時 `sandbox` 和其他尚未知道的欄位都是 `null`。執行本身在一個子行程中進行，它的 stdout 是指令的 stderr，所以它啟動的任何東西都不會讓你的 stdout 保持開啟。
+使用 `--no-token` 時 `token` 是 `false`。`output` 是交回檔案所在的資料夾，或 `null`。`status` 是執行的結束狀態，指令本身也以它結束。不論執行如何結束都會印出這一行：啟動失敗時、被 signal 停止時（signal 會轉送下去，並先移除 sandbox），以及在 sandbox 命名之前就被拒絕時，例如選項錯誤或缺少 App；這時 `sandbox` 和其他尚未知道的欄位都是 `null`。執行本身在一個子行程中進行，它的 stdout 是指令的 stderr，所以它啟動的任何東西都不會讓你的 stdout 保持開啟。使用 `--json` 時，Ctrl-C 結束的執行狀態是 143，不是 130，因為子行程是用 TERM 停止的。
 
 **讓互動式執行撐過一個終端機。** 在 tmux 裡啟動它，關掉終端機後它仍會繼續執行：
 

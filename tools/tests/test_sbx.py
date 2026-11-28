@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # SBX_OUTPUT: a host folder that stands for the sandbox's /tmp/agentctl-output/ (SBX_OUTPUT_FAIL=1:
 # its tar fails; SBX_OUTPUT_HANG=N: its tar hangs N s; SBX_OUTPUT_TAR: a file sent in its place;
 # SBX_DU: what du says); SBX_ENV_TOKEN: a GH_TOKEN the sandbox's environment shows;
-# SBX_SECRETS: what `secret ls` prints; SBX_SLOW_RUN=N: `run` takes N s.
+# SBX_SECRETS: what `secret ls` prints; SBX_SLOW_RUN=N: `run` takes N s; SBX_RM_HANG=N: `rm` hangs N s.
 FAKE_SBX = r"""#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$SBX_LOG"
 [ "$1" = --no-input ] && shift
@@ -48,6 +48,7 @@ if [ "$1 $2" = "secret ls" ]; then
   [ -n "${SBX_SECRETS:-}" ] && printf '%b\n' "$SBX_SECRETS"; exit 0
 fi
 if [ "$1" = run ] && [ -n "${SBX_SLOW_RUN:-}" ]; then exec sleep "$SBX_SLOW_RUN"; fi
+if [ "$1" = rm ] && [ -n "${SBX_RM_HANG:-}" ]; then exec sleep "$SBX_RM_HANG"; fi
 if [ "$1" = exec ] && [ "$3 $4 $5" = "-- du -sk" ]; then
   if [ -n "${SBX_DU:-}" ]; then printf '%s\t/tmp/agentctl-output\n' "$SBX_DU"; else du -sk "$SBX_OUTPUT"; fi; exit 0
 fi
@@ -666,7 +667,7 @@ class RunOptionTests(unittest.TestCase):
     def test_a_crafted_archive_cannot_place_anything_outside_or_anything_but_files(self):
         import io
         crafted = self.tmp / "crafted.tar"
-        with tarfile.open(crafted, "w") as t:
+        with tarfile.open(crafted, "w", format=tarfile.GNU_FORMAT) as t:
             def add(name, data=b"x", **kw):
                 info = tarfile.TarInfo(name)
                 for k, v in kw.items():
@@ -681,6 +682,7 @@ class RunOptionTests(unittest.TestCase):
             add("./sym", type=tarfile.SYMTYPE, linkname="/etc")
             add("./dev", type=tarfile.CHRTYPE, devmajor=1, devminor=3)
             add("./exe.sh", b"#!/bin/sh\n", mode=0o4755)
+            add("./sparse", type=tarfile.GNUTYPE_SPARSE)
         src = self.output_dir()
         run, _ = self.agentctl("run", "--prompt", "x", SBX_OUTPUT=str(src), SBX_OUTPUT_TAR=str(crafted))
         self.assertEqual(run.returncode, 0, run.stderr)
@@ -690,7 +692,8 @@ class RunOptionTests(unittest.TestCase):
         self.assertEqual(oct((dest / "exe.sh").stat().st_mode & 0o7777), "0o600")
         for name in ("escape.txt", "abs.txt", "up.txt"):
             self.assertFalse(list(self.tmp.rglob(name)), name)
-        self.assertEqual(run.stderr.count("skipped"), 6, run.stderr)
+        self.assertIn("skipped sparse", run.stderr)
+        self.assertEqual(run.stderr.count("skipped"), 7, run.stderr)
 
     def test_a_copy_that_hangs_is_cut_off_and_the_sandbox_still_removed(self):
         src = self.output_dir(**{"a.txt": "x"})
@@ -701,6 +704,31 @@ class RunOptionTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("longer than 2 s", run.stderr)
         self.assertEqual(self.verbs(calls)[-1], "rm")
+
+    def test_a_removal_that_hangs_is_stopped_with_a_warning_that_names_clean(self):
+        began = time.monotonic()
+        run, _ = self.agentctl("run", "--prompt", "x", SBX_RM_HANG="30", AGENT_RM_TIMEOUT="2")
+        self.assertLess(time.monotonic() - began, 20)
+        self.assertEqual(run.returncode, 0, run.stderr)      # the run's own status
+        self.assertIn("did not finish within 2 s", run.stderr)
+        self.assertIn("agentctl clean", run.stderr)
+        # Its record stays, so that the next run lists it and clean removes it.
+        self.assertTrue(list((self.tmp / "state").rglob("run.??????")))
+
+    def test_sbx_rm_runs_with_the_default_signal_dispositions(self):
+        # cleanup ignores TERM; the removal it starts must not inherit that.
+        probe = self.tmp / "sigign"
+        bin_sbx = self.tmp / "bin" / "sbx"
+        bin_sbx.write_text(bin_sbx.read_text().replace(
+            "case \"$1\" in\n  ls)",
+            "[ \"$1\" = rm ] && grep SigIgn /proc/$$/status > \"$SBX_SIGIGN\"\ncase \"$1\" in\n  ls)", 1))
+        if not Path("/proc/self/status").exists():
+            self.skipTest("needs /proc")
+        run, _ = self.agentctl("run", "--prompt", "x", SBX_SIGIGN=str(probe))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        ignored = int(probe.read_text().split()[1], 16)
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            self.assertFalse(ignored & (1 << (sig - 1)), sig)
 
     def popen(self, *args, **env):
         return subprocess.Popen(["python3", "-I", str(ROOT / "tools/run.py"), *args], cwd=self.repo,

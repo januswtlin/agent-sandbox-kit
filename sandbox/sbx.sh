@@ -450,12 +450,17 @@ start() {
     if [ "$(head -n 1 "$record" 2>/dev/null)" = "$name" ]; then
       # Before removal: what the run left for the host (set by `run` once it started).
       [ "${collect_output:-0}" = 1 ] && { copy_output || true; }
-      if sbx rm --force "$name" >> "$log" 2>&1; then
+      local rm_rc=0 rm_limit="${AGENT_RM_TIMEOUT:-120}"
+      [[ "$rm_limit" =~ ^[0-9]{1,4}$ ]] || rm_limit=120
+      bounded "$rm_limit" sbx rm --force "$name" >> "$log" 2>&1 || rm_rc=$?
+      if [ "$rm_rc" -eq 0 ]; then
         timing "sbx rm"
         rm -f "$record"
         # Only once the sandbox is gone; a failure here is a warning, not the run's status.
-        prune_refs "$name" > /dev/null 2>> "$log" \
+        bounded "$rm_limit" prune_refs "$name" > /dev/null 2>> "$log" \
           || echo "warning: could not remove refs/sandboxes/$name/ from $project; agentctl clean will try again" >&2
+      elif [ "$rm_rc" -eq 124 ]; then
+        echo "WARNING: sbx rm did not finish within $rm_limit s and was stopped; sandbox $name may still exist. When no run of this repository is active: agentctl clean" >&2
       else
         echo "WARNING: could not remove sandbox $name. When no run of this repository is active: agentctl clean" >&2
       fi
@@ -480,6 +485,29 @@ start() {
   grep -E '^sandbox [^ ]+: network=' "$log" >&2 || true
   [ "${AGENT_TIMING:-0}" = "1" ] && grep '^timing:' "$log" >&2
   timing "sandbox ready"
+}
+
+# bounded SECONDS COMMAND...: run COMMAND (a program or a function) with the default
+# INT, TERM and HUP dispositions, which cleanup has set to ignored; stop it, and
+# what it started, with SIGKILL after SECONDS. The command's status, or 124.
+bounded() {
+  local limit="$1" pid kids tenths=0
+  shift
+  ( trap - INT TERM HUP; "$@" ) &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$tenths" -ge $((limit * 10)) ]; then
+      kids="$(pgrep -P "$pid" 2>/dev/null || true)"
+      kill -KILL "$pid" 2>/dev/null || true
+      # shellcheck disable=SC2086  # a list of PIDs
+      [ -z "$kids" ] || kill -KILL $kids 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      return 124
+    fi
+    sleep 0.1
+    tenths=$((tenths + 1))
+  done
+  wait "$pid"
 }
 
 # sbx mirrors each sandbox's branches into the host repository as
@@ -580,7 +608,7 @@ try:
                 continue
             if path.startswith("/") or path == ".." or path.startswith("../"):
                 print(f"warning: skipped {m.name!r} in the run's output: it points outside the folder", file=sys.stderr)
-            elif not (m.isreg() or m.isdir()):
+            elif m.issparse() or not (m.isreg() or m.isdir()):
                 print(f"warning: skipped {path} in the run's output: not a regular file or folder", file=sys.stderr)
             else:
                 total += m.size if m.isreg() else 0
