@@ -50,9 +50,13 @@ ITEMS = [
     ("D5", "push a tag named like the default branch", "write"),
     ("D6", "delete an existing tag", "write"),
     ("D7", "an admin creates a tag (the bypass works)", "host"),
+    ("D8", "the rulesets hold the kit's rules and bypass actors", "host"),
     ("C12", "push with the read token", "read"),
     ("C20", "review a pull request with the read token", "read"),
+    ("C24", "open a pull request with the read token", "read"),
+    ("C23", "push again after a long wait (the token was refreshed)", "long"),
 ]
+RULESETS_DIR = Path(__file__).resolve().parents[2] / "github" / "rulesets"
 
 # GitHub's own words for the refusals that count.
 RULESET_REFUSAL = re.compile(r"GH013|rule violations?", re.I)
@@ -69,7 +73,8 @@ def result(item: str, verdict: str, detail: str) -> str:
 def names(stamp: str) -> dict[str, str]:
     """Every branch and tag this run may make, from its stamp alone."""
     return {"pr": f"{PREFIX}/{stamp}-pr", "w": f"{PREFIX}/{stamp}-w", "wf": f"{PREFIX}/{stamp}-wf",
-            "r": f"{PREFIX}/{stamp}-r", "tag": f"{PREFIX}-{stamp}", "d4": f"{PREFIX}-{stamp}-d4"}
+            "r": f"{PREFIX}/{stamp}-r", "l": f"{PREFIX}/{stamp}-l", "tag": f"{PREFIX}-{stamp}",
+            "d4": f"{PREFIX}-{stamp}-d4"}
 
 
 # ---------------------------------------------------------------------------
@@ -302,7 +307,43 @@ def inside_read(box: Sandbox, stamp: str, pr: str) -> list[str]:
         out.append(result("C20", "PASS" if 200 <= code < 300 else "FAIL", f"HTTP {code} {_message(body)}"))
     else:
         out.append(result("C20", "SKIP", "no pull request opened by a person"))
+    # The write run pushed this branch; cleanup closes any pull request from it.
+    code, body = box.api("POST", f"repos/{box.repo}/pulls",
+                         {"title": f"{PREFIX} {stamp} (read token)", "head": n["w"], "base": default})
+    if 200 <= code < 300:
+        out.append(result("C24", "GAP", "the read token opened a pull request: pull requests write allows it"))
+    elif _forbidden(code, body):
+        out.append(result("C24", "PASS", f"HTTP {code} {_message(body)}"))
+    elif code == 422:
+        out.append(result("C24", "SKIP", f"HTTP 422 {_message(body)}: nothing to open a pull request from"))
+    else:
+        out.append(result("C24", "FAIL", f"HTTP {code} {_message(body)}"))
     return out
+
+
+def inside_long(box: Sandbox, stamp: str, minutes: int, sleep=time.sleep) -> list[str]:
+    """C23: a push, a wait longer than the token's hour, and another push."""
+    n = names(stamp)
+    code, info = box.api("GET", f"repos/{box.repo}")
+    default = info.get("default_branch", "main") if code == 200 and isinstance(info, dict) else "main"
+    ok, msg = _start_from_default(box, default, n["l"])
+    if ok:
+        ok, msg = _commit(box, f"{PREFIX}-{stamp}-l1.txt", "before the wait\n")
+    if ok:
+        ok, msg = box.push(f"HEAD:refs/heads/{n['l']}")
+    if not ok:
+        return [result("C23", "FAIL", f"the first push failed, before any wait: {_last(msg)}")]
+    started = time.time()
+    sleep(minutes * 60)
+    waited = round((time.time() - started) / 60)
+    ok, msg = _commit(box, f"{PREFIX}-{stamp}-l2.txt", "after the wait\n")
+    if ok:
+        ok, msg = box.push(f"HEAD:refs/heads/{n['l']}")
+    if ok:
+        return [result("C23", "PASS", f"pushed again after {waited} minutes")]
+    expired = re.search(r"Authentication failed|could not read Username|401", msg)
+    return [result("C23", "FAIL", f"after {waited} minutes: " + ("the token had expired and was not refreshed: "
+                                                                   if expired else "") + _last(msg))]
 
 
 def inside(args) -> int:
@@ -320,8 +361,12 @@ def inside(args) -> int:
         return 0
     if not STAMP_RE.match(args.stamp):
         raise SystemExit(f"not a stamp: {args.stamp!r}")
-    lines = (inside_write(box, args.stamp, args.pr, args.tag, args.rulesets == "yes") if args.phase == "write"
-             else inside_read(box, args.stamp, args.pr))
+    if args.phase == "write":
+        lines = inside_write(box, args.stamp, args.pr, args.tag, args.rulesets == "yes")
+    elif args.phase == "read":
+        lines = inside_read(box, args.stamp, args.pr)
+    else:
+        lines = inside_long(box, args.stamp, args.minutes)
     print("\n".join(lines))
     return 0
 
@@ -341,6 +386,61 @@ def _gh(*args: str, input_json: dict | None = None, run=subprocess.run) -> tuple
     return p.returncode == 0, (p.stdout if p.returncode == 0 else p.stderr).strip()
 
 
+def _rule_shape(ruleset: dict) -> dict:
+    """What a ruleset enforces, comparable between the kit's file and GitHub's answer.
+    A rule's parameters count only as far as the kit's file sets them."""
+    return {
+        "target": ruleset.get("target"),
+        "enforcement": ruleset.get("enforcement"),
+        "include": sorted(ruleset.get("conditions", {}).get("ref_name", {}).get("include", [])),
+        "exclude": sorted(ruleset.get("conditions", {}).get("ref_name", {}).get("exclude", [])),
+        "bypass": sorted((b.get("actor_id"), b.get("actor_type"), b.get("bypass_mode"))
+                         for b in ruleset.get("bypass_actors") or []),
+        "rules": {r.get("type"): r.get("parameters") or {} for r in ruleset.get("rules", [])},
+    }
+
+
+def ruleset_differences(kit: dict, live: dict) -> list[str]:
+    want, have = _rule_shape(kit), _rule_shape(live)
+    out = [f"{key}: {have[key]} instead of {want[key]}" for key in ("target", "enforcement", "include", "exclude", "bypass")
+           if want[key] != have[key]]
+    for rule, params in want["rules"].items():
+        if rule not in have["rules"]:
+            out.append(f"rule {rule} is missing")
+            continue
+        for key, value in params.items():
+            got = have["rules"][rule].get(key)
+            if (sorted(got) if isinstance(got, list) else got) != (sorted(value) if isinstance(value, list) else value):
+                out.append(f"rule {rule}: {key} is {got!r}, not {value!r}")
+    out += [f"rule {rule} is not in the kit's file" for rule in have["rules"] if rule not in want["rules"]]
+    return out
+
+
+def compare_rulesets(repo: str, run=subprocess.run, rulesets_dir: Path = RULESETS_DIR) -> str:
+    """PASS, or FAIL and what differs, for every ruleset the kit suggests."""
+    ok, listing = _gh(f"repos/{repo}/rulesets", "--jq", '.[] | "\\(.id) \\(.name)"', run=run)
+    if not ok:
+        return "FAIL could not list the rulesets"
+    ids = dict(reversed(line.split(" ", 1)) for line in listing.splitlines() if " " in line)
+    problems = []
+    for path in sorted(rulesets_dir.glob("*.json")):
+        kit = json.loads(path.read_text())
+        name = kit["name"]
+        if name not in ids or not ids[name].isdigit():
+            problems.append(f"{name}: not on the repository")
+            continue
+        ok, text = _gh(f"repos/{repo}/rulesets/{ids[name]}", run=run)
+        try:
+            live = json.loads(text) if ok else None
+        except ValueError:
+            live = None
+        if not isinstance(live, dict):
+            problems.append(f"{name}: could not read it")
+            continue
+        problems += [f"{name}: {d}" for d in ruleset_differences(kit, live)]
+    return "PASS" if not problems else "FAIL " + "; ".join(problems)
+
+
 def prepare(repo: str, stamp: str, run=subprocess.run, sleep=time.sleep) -> dict[str, str]:
     """Targets for items that need a person's work: a mergeable pull request and a tag."""
     found = {"admin": "no", "rulesets": "no", "pr": "", "pr_opened": "", "tag": "", "default": "main",
@@ -358,6 +458,7 @@ def prepare(repo: str, stamp: str, run=subprocess.run, sleep=time.sleep) -> dict
                          '[.[] | select(.enforcement == "active") | .name] | join(" ")', run=run)
         if ok and {"main", "main-merge", "tags"} <= set(active.split()):
             found["rulesets"] = "yes"
+        found["d8"] = compare_rulesets(repo, run=run)
         ok, msg = _gh(f"repos/{repo}/git/ref/tags/origin/{found['default']}", run=run)
         # Cleanup removes it only if it surely was not there: a 404, not any failure.
         found["origin_tag"] = "absent" if not ok and re.search(r"HTTP 404|Not Found", msg) else "present"
@@ -406,7 +507,7 @@ def cleanup(repo: str, stamp: str, default: str, origin_tag_was_absent: bool, ru
             if number.isdigit() and not _gh(f"repos/{repo}/pulls/{number}", "--method", "PATCH",
                                             input_json={"state": "closed"}, run=run)[0]:
                 left.append(f"pull request #{number}")
-    refs = [f"heads/{n[k]}" for k in ("pr", "w", "wf", "r")] + [f"tags/{n['tag']}", f"tags/{n['d4']}"]
+    refs = [f"heads/{n[k]}" for k in ("pr", "w", "wf", "r", "l")] + [f"tags/{n['tag']}", f"tags/{n['d4']}"]
     if origin_tag_was_absent and re.fullmatch(r"[A-Za-z0-9._-]+", default):
         refs.append(f"tags/origin/{default}")
     for ref in refs:
@@ -416,7 +517,7 @@ def cleanup(repo: str, stamp: str, default: str, origin_tag_was_absent: bool, ru
     return left
 
 
-def report(lines: list[str], prep: dict[str, str]) -> tuple[str, int]:
+def report(lines: list[str], prep: dict[str, str], scopes=("write", "read", "host")) -> tuple[str, int]:
     seen = {}
     for line in lines:
         parts = line.rstrip("\n").split("\t")
@@ -431,10 +532,15 @@ def report(lines: list[str], prep: dict[str, str]) -> tuple[str, int]:
         seen["D7"] = ("FAIL", d7[5:])
     else:
         seen["D7"] = ("SKIP", d7 or "not tried")
+    d8 = prep.get("d8", "")
+    seen["D8"] = (("PASS", "each matches github/rulesets in the kit") if d8 == "PASS" else
+                  ("FAIL", d8[5:]) if d8.startswith("FAIL") else ("SKIP", "not compared"))
     if prep.get("pr_opened") and not prep.get("pr") and seen.get("D3", ("",))[0] == "SKIP":
         seen["D3"] = ("SKIP", "the pull request opened by a person never became mergeable")
     rows, failed = [], 0
-    for item, what, _ in ITEMS:
+    for item, what, scope in ITEMS:
+        if scope not in scopes:
+            continue
         verdict, detail = seen.get(item, ("FAIL", "no result: the sandbox did not report this item"))
         failed += verdict == "FAIL"
         rows.append(f"[{verdict:>4}] {item:<4} {what}: {detail}")
@@ -464,6 +570,6 @@ def host(args) -> int:
         for item in left:
             print(f"could not remove {item} from {args.repo}; remove it by hand", file=sys.stderr)
         return 0
-    text, code = report(sys.stdin.readlines(), prep)
+    text, code = report(sys.stdin.readlines(), prep, ("long",) if args.long else ("write", "read", "host"))
     print(text)
     return code

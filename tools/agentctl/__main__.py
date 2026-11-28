@@ -104,7 +104,8 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("github-check-inside", help=argparse.SUPPRESS)   # run by `github-check` in a sandbox
-    p.add_argument("--phase", choices=["write", "read"], required=True)
+    p.add_argument("--phase", choices=["write", "read", "long"], required=True)
+    p.add_argument("--minutes", type=int, default=70)
     p.add_argument("--repo", required=True)
     p.add_argument("--stamp", required=True)
     p.add_argument("--dir", default="")
@@ -119,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--stamp", default="")
     p.add_argument("--pr", default="")
     p.add_argument("--prep-file", default="", help="the key=value lines prepare printed, for report")
+    p.add_argument("--long", action="store_true", help="report only the long run (C23)")
     p.set_defaults(func=githubcheck.host)
 
     p = sub.add_parser("setup", help="once per Mac: lock Docker Sandboxes down and install the token helper")

@@ -182,6 +182,25 @@ class SandboxCheckTests(unittest.TestCase):
             self.assertNotIn("ghs_", text)
             self.assertEqual(record.stat().st_mode & 0o777, 0o600)
 
+    def test_another_port_on_an_allowed_host_warns_and_on_any_other_host_fails(self):
+        from agentctl import doctor
+        open_to = lambda hosts: (lambda host, port: (host in hosts, "connected" if host in hosts else "timeout"))
+        self.assertEqual([r[1] for r in doctor.port_checks(open_to(set()))], [doctor.OK, doctor.OK])
+        self.assertEqual([r[1] for r in doctor.port_checks(open_to({"github.com"}))], [doctor.WARN, doctor.OK])
+        self.assertEqual(doctor.port_checks(open_to({"github.com", "example.com"}))[1][1], doctor.FAIL)
+
+    def test_the_copy_probe_reports_the_mode_it_found(self):
+        from agentctl import doctor
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = Path(tmp) / "probe"
+            probe.write_text("x")
+            for mode, word in ((0o600, "keeps"), (0o644, "does not keep")):
+                probe.chmod(mode)
+                name, status, detail = doctor.copy_mode_check(str(probe))
+                self.assertEqual(status, doctor.OK)
+                self.assertIn(word, detail)
+            self.assertIsNone(doctor.copy_mode_check(""))
+
     def test_a_path_down_to_the_project_is_fine_but_private_folders_are_not(self):
         from agentctl import doctor
         with tempfile.TemporaryDirectory() as tmp:

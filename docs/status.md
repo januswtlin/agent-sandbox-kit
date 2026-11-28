@@ -27,13 +27,13 @@ Checklist items run so far: A30; the token half of A10 (by the comparison `agent
 
 The token on GitHub:
 
-- Whether a `read` token, which holds pull requests write, can open a pull request; assume it can.
-- That a run longer than an hour keeps a valid token, and whether the proxy's refresh keeps running while the Mac sleeps (C23).
+- Whether a `read` token, which holds pull requests write, can open a pull request; assume it can. `agentctl github-check` tries it (C24).
+- That a run longer than an hour keeps a valid token, and whether the proxy's refresh keeps running while the Mac sleeps (C23). `agentctl github-check OWNER/REPO --long` tries the first; close the lid during its wait for the second.
 
 GitHub rulesets (checklist section D):
 
-- The rules and bypass actors inside each ruleset: `agentctl github-check` only confirms that the three are active, and what they refuse.
-- That the `main` ruleset's rule against deleting the default branch works: GitHub refused the deletion before the ruleset was reached (D2).
+- The rules and bypass actors inside each ruleset. `agentctl github-check` now compares them with the kit's files (D8).
+- That the `main` ruleset's rule against deleting the default branch works: GitHub refused the deletion before the ruleset was reached (D2). It cannot be tried without changing the default branch; D8 checks the rule is there.
 
 Harnesses:
 
@@ -50,8 +50,8 @@ The Mac:
 
 Inferred from sbx's output, not confirmed:
 
-- That a rule for a host without a port (shown as `github.com [tcp]`) allows every TCP port on it.
-- That `sbx cp` keeps the copied file's mode.
+- That a rule for a host without a port (shown as `github.com [tcp]`) allows every TCP port on it. `agentctl check` now tries github.com:22 and example.com:22 (A31).
+- That `sbx cp` keeps the copied file's mode. `agentctl check` now reports it (`sbx cp`).
 
 ## 3. Known limitations
 

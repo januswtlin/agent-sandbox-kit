@@ -10,6 +10,8 @@ import hashlib
 import os
 import platform
 import shutil
+import socket
+import stat
 import subprocess
 import urllib.error
 import urllib.request
@@ -126,6 +128,41 @@ def github_token_check(environ) -> tuple[str, str, str]:
     return ("github token", OK, "no real GitHub token in the environment")
 
 
+def _connects(host: str, port: int, timeout: float = 5) -> tuple[bool, str]:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True, "connected"
+    except OSError as exc:
+        return False, exc.__class__.__name__ + (f": {exc.strerror}" if getattr(exc, "strerror", None) else "")
+
+
+def port_checks(connects=_connects) -> list[tuple[str, str, str]]:
+    """A port other than 443. An allowed host given without a port may be open on every
+    port (a known limitation); a host no rule allows must not be open on any."""
+    results = []
+    ok, how = connects("github.com", 22)
+    results.append(("other ports", WARN if ok else OK,
+                    "github.com:22 (SSH) is reachable: the allowlist opens every TCP port on an allowed host"
+                    if ok else f"github.com:22 is not reachable ({how})"))
+    ok, how = connects("example.com", 22)
+    results.append(("other ports", FAIL if ok else OK,
+                    "example.com:22 is reachable, although no rule allows example.com" if ok
+                    else f"example.com:22 is not reachable ({how})"))
+    return results
+
+
+def copy_mode_check(path: str) -> tuple[str, str, str] | None:
+    """What `sbx cp` did to the mode of a 0600 file copied in. Information, not a control."""
+    if not path:
+        return None
+    try:
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+    except OSError as exc:
+        return ("sbx cp", WARN, f"the probe file {path} is not there: {exc.__class__.__name__}")
+    kept = "keeps" if mode == 0o600 else "does not keep"
+    return ("sbx cp", OK, f"a file copied in with mode 0600 has mode {mode:04o}: sbx cp {kept} the mode")
+
+
 def inside_checks(blocked_url: str = "https://example.com") -> list[tuple[str, str, str]]:
     results = []
     visible = private_host_paths(Path("/Users"))
@@ -158,6 +195,11 @@ def inside_checks(blocked_url: str = "https://example.com") -> list[tuple[str, s
         results.append(("ssh agent", OK, "no SSH agent is forwarded"))
 
     results.append(github_token_check(os.environ))
+
+    results.extend(port_checks())
+    probe = copy_mode_check(os.environ.get("AGENT_CP_PROBE", ""))
+    if probe:
+        results.append(probe)
 
     try:
         urllib.request.urlopen(blocked_url, timeout=8)

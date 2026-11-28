@@ -27,13 +27,13 @@
 
 GitHub 上的 token：
 
-- 持有 pull requests write 的 `read` token 能不能開 pull request；請假設可以。
-- 超過一小時的執行是否一直有有效的 token，以及 Mac 睡眠時 proxy 的更新是否繼續運作（C23）。
+- 持有 pull requests write 的 `read` token 能不能開 pull request；請假設可以。`agentctl github-check` 會嘗試（C24）。
+- 超過一小時的執行是否一直有有效的 token，以及 Mac 睡眠時 proxy 的更新是否繼續運作（C23）。`agentctl github-check OWNER/REPO --long` 會測前者；在它等待期間闔上螢幕，就能測後者。
 
 GitHub ruleset（checklist D 節）：
 
-- 每個 ruleset 內部的規則與 bypass 對象：`agentctl github-check` 只確認三個 ruleset 都是 active，以及它們拒絕了什麼。
-- `main` ruleset 禁止刪除預設 branch 的規則是否有效：GitHub 在 ruleset 生效之前就自己拒絕了刪除（D2）。
+- 每個 ruleset 內部的規則與 bypass 對象。`agentctl github-check` 現在會與 kit 的檔案比對（D8）。
+- `main` ruleset 禁止刪除預設 branch 的規則是否有效：GitHub 在 ruleset 生效之前就自己拒絕了刪除（D2）。不更換預設 branch 就無法實際測試；D8 會確認這條規則存在。
 
 Harness：
 
@@ -50,8 +50,8 @@ Mac：
 
 從 sbx 的輸出推論，尚未確認：
 
-- 不帶 port 的主機規則（顯示為 `github.com [tcp]`）會開放該主機的所有 TCP port。
-- `sbx cp` 會保留被複製檔案的權限。
+- 不帶 port 的主機規則（顯示為 `github.com [tcp]`）會開放該主機的所有 TCP port。`agentctl check` 現在會嘗試 github.com:22 與 example.com:22（A31）。
+- `sbx cp` 會保留被複製檔案的權限。`agentctl check` 現在會回報（`sbx cp`）。
 
 ## 3. 已知限制
 

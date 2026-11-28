@@ -29,7 +29,7 @@ if [ "$1" = policy ] && [ -n "${SBX_POLICY:-}" ]; then
     allow) case "$*" in *--sandbox*) ;; *) echo "$preset $((count + 1))" > "$SBX_POLICY" ;; esac; exit 0 ;;
   esac
 fi
-if [ "$1" = cp ] && [ -n "${SBX_CP_MODES:-}" ]; then
+if [ "$1" = cp ] && [ -n "${SBX_CP_MODES:-}" ] && [ "${3##*:}" = /tmp/agentctl-tools.tar ]; then
   python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$2" >> "$SBX_CP_MODES"
   cp "$2" "$SBX_CP_MODES.tar"
 fi
@@ -375,6 +375,8 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         doctor = next(c for c in calls if c.startswith("exec ") and "doctor --inside" in c)
         self.assertIn("env AGENT_ISSUED_TOKEN_SHA256=" + " ".join(hashes), doctor)
+        self.assertIn("AGENT_CP_PROBE=/tmp/agentctl-cp-probe", doctor)
+        self.assertTrue(any(c.startswith("cp ") and c.endswith(":/tmp/agentctl-cp-probe") for c in calls))
 
     def test_the_helper_records_each_token_it_hands_out(self):
         self.agentctl("check")
@@ -475,6 +477,33 @@ class GithubCheckTests(unittest.TestCase):
         # The fake sandbox reports nothing, so every item is missing: a failure.
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("no result", run.stdout)
+
+
+class GithubCheckLongTests(GithubCheckTests):
+    def test_the_long_run_uses_one_write_sandbox_and_prepares_nothing(self):
+        run, calls = self.agentctl("github-check", "o/r", "--long", "1", AGENT_GITHUB_CHECK_YES="1")
+        secrets = [c for c in calls if c.startswith("secret")]
+        self.assertEqual(len(secrets), 1)
+        self.assertIn("github-token-write", secrets[0])
+        inside = [c for c in calls if "github-check-inside" in c]
+        self.assertEqual(len(inside), 1)
+        self.assertIn("--phase long", inside[0])
+        self.assertIn("--minutes 1", inside[0])
+        gh = self.gh_calls()
+        self.assertFalse(any("--method POST" in c for c in gh))       # no pull request, no tag
+        self.assertTrue(any("agentctl-check/" in c and "-l" in c and "DELETE" in c for c in gh))
+        self.assertIn("C23", run.stdout)
+        self.assertNotIn("C11", run.stdout)
+
+    def test_a_bad_number_of_minutes_is_refused_before_anything_happens(self):
+        run, calls = self.agentctl("github-check", "o/r", "--long", "soon", AGENT_GITHUB_CHECK_YES="1")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertFalse(calls)
+        self.assertFalse(self.gh_calls())
+
+    test_it_refuses_a_repository_other_than_the_one_named = None
+    test_without_the_repository_typed_back_nothing_is_changed = None
+    test_it_tries_the_write_token_then_the_read_token_and_cleans_up = None
 
 
 class GithubCheckCleanupTests(GithubCheckTests):
