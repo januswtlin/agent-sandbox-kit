@@ -39,7 +39,7 @@ if [ "$1" = create ] && [ -n "${SBX_MIRROR:-}" ]; then
   [ "${SBX_MIRROR_LOCK:-}" = 1 ] && : > "$SBX_MIRROR/.git/refs/sandboxes/$4/main.lock"
 fi
 case "$1" in
-  ls) [ -n "${SBX_LIST:-}" ] && printf '%s\n' $SBX_LIST; exit 0 ;;
+  ls) [ "${SBX_FAIL:-}" = ls ] && exit 1; [ -n "${SBX_LIST:-}" ] && printf '%s\n' $SBX_LIST; exit 0 ;;
   exec)
     probing=0; i=0
     for arg in "$@"; do
@@ -189,22 +189,38 @@ class SbxTests(unittest.TestCase):
     def test_clean_prunes_the_refs_sbx_kept_of_sandboxes_it_no_longer_lists(self):
         git = self.git
         git("commit", "-q", "--allow-empty", "-m", "x")
-        for ref in ("refs/sandboxes/ag-gone/main", "refs/sandboxes/ag-gone/agent/x", "refs/sandboxes/ag-gone-too/main",
-                    "refs/sandboxes/ag-alive/main", "refs/heads/keep", "refs/tags/keep"):
+        # The kit names this repository's sandboxes ag-TAG-...; learn TAG from a run.
+        _, calls = self.agentctl("run", "--prompt", "x")
+        name = next(c.split("--name ")[1].split()[0] for c in calls if c.startswith("create"))
+        kit = name.split("-run-")[0] + "-"                      # "ag-TAG-"
+        self.log.unlink()
+        for ref in (f"refs/sandboxes/{kit}gone/main", f"refs/sandboxes/{kit}gone/agent/x", f"refs/sandboxes/{kit}gone-too/main",
+                    f"refs/sandboxes/{kit}alive/main", "refs/sandboxes/my-own/main", "refs/heads/keep", "refs/tags/keep"):
             git("update-ref", ref, "HEAD")
-        # ag-gone is a prefix of a listed name; only an exact name counts as listed.
-        run, _ = self.agentctl("clean", SBX_LIST="ag-alive ag-gone-x")
+        # {kit}gone is a prefix of a listed name; only an exact name counts as listed.
+        run, _ = self.agentctl("clean", SBX_LIST=f"{kit}alive {kit}gone-x")
         self.assertEqual(run.returncode, 0, run.stderr)
         left = git("for-each-ref", "--format=%(refname)").split()
-        self.assertIn("refs/sandboxes/ag-alive/main", left)
+        self.assertIn(f"refs/sandboxes/{kit}alive/main", left)
+        self.assertIn("refs/sandboxes/my-own/main", left)        # made with plain sbx: never the kit's to prune
         self.assertIn("refs/heads/keep", left)
         self.assertIn("refs/tags/keep", left)
-        self.assertFalse([r for r in left if r.startswith(("refs/sandboxes/ag-gone/", "refs/sandboxes/ag-gone-too/"))], left)
+        self.assertFalse([r for r in left if r.startswith((f"refs/sandboxes/{kit}gone/", f"refs/sandboxes/{kit}gone-too/"))], left)
         self.assertIn("removed 3 refs/sandboxes/", run.stdout)
         self.assertIn("meant to be pushed", run.stdout)
         # Nothing left to prune: nothing is said.
-        run, _ = self.agentctl("clean", SBX_LIST="ag-alive")
+        run, _ = self.agentctl("clean", SBX_LIST=f"{kit}alive")
         self.assertNotIn("refs/sandboxes/", run.stdout)
+
+    def test_clean_prunes_nothing_when_the_sandboxes_cannot_be_listed(self):
+        git = self.git
+        git("commit", "-q", "--allow-empty", "-m", "x")
+        _, calls = self.agentctl("run", "--prompt", "x")
+        name = next(c.split("--name ")[1].split()[0] for c in calls if c.startswith("create"))
+        git("update-ref", f"refs/sandboxes/{name}x/main", "HEAD")
+        run, _ = self.agentctl("clean", SBX_FAIL="ls", AGENT_DAEMON_WAIT="1")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn(f"refs/sandboxes/{name}x/main", git("for-each-ref", "--format=%(refname)").split())
 
     def test_build_network_adds_the_registries(self):
         _, calls = self.agentctl("run", "codex", "--build-network", "--prompt", "look")

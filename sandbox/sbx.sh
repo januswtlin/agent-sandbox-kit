@@ -290,7 +290,7 @@ global_allow_count() {  # network allow rules that apply to all sandboxes, per `
 daemon_ready() {  # the daemon answers again after a restart or reset
   local _
   # `sbx ls`, not `policy ls`: right after a reset there is no policy to list.
-  for _ in $(seq 1 30); do sbx ls >/dev/null 2>&1 && return 0; sleep 1; done
+  for _ in $(seq 1 "${AGENT_DAEMON_WAIT:-30}"); do sbx ls >/dev/null 2>&1 && return 0; sleep 1; done
   return 1
 }
 
@@ -691,14 +691,19 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
       fi
       rm -f "$rec"
     done
-    # The mirrored refs of sandboxes sbx no longer lists (see prune_refs); never
-    # those of a listed one.
-    listed="$(sbx ls 2>/dev/null)" || die "cannot list the sandboxes"
+    # The mirrored refs of this kit's sandboxes of this repository (names
+    # ag-TAG-...) that sbx no longer lists (see prune_refs); never those of a listed
+    # one, nor of a sandbox someone made with plain sbx, whose refs may hold unpushed
+    # work. The refs are listed before the sandboxes, so a run that starts in between
+    # is listed and kept.
     gone="$(hgit -C "$project" for-each-ref --format='%(refname)' refs/sandboxes/ | sed -n 's|^refs/sandboxes/\([^/][^/]*\)/.*|\1|p' | sort -u)" \
       || die "cannot list the refs/sandboxes/ refs of $project"
+    daemon_ready || die "the sbx daemon does not answer; nothing pruned."
+    listed="$(sbx ls 2>/dev/null)" || die "cannot list the sandboxes; nothing pruned."
     pruned=0
     while IFS= read -r sandbox; do
       [ -n "$sandbox" ] || continue
+      case "$sandbox" in "ag-$tag-"*) ;; *) continue ;; esac
       if printf '%s\n' "$listed" | tr -s '[:blank:]' '\n' | grep -qxF -- "$sandbox"; then continue; fi
       if n="$(prune_refs "$sandbox")"; then
         pruned=$((pruned + n))
