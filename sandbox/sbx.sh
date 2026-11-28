@@ -472,7 +472,15 @@ case "${1:-}" in
     need_sbx
     sbx settings set ssh.agentForwardingEnabled false
     sbx settings set skills.defaultMode off
-    # Both settings take effect only after a daemon restart. Restart first, so they
+    # Claude Code's /remote-control inside a sandbox needs the proxy to supply its
+    # credentials, which stay on the host. Machine-wide; changed only when asked.
+    case "${AGENT_REMOTE_CONTROL:-}" in
+      1) sbx settings set claude.remoteControl true ;;
+      0) sbx settings set claude.remoteControl false ;;
+      "") ;;
+      *) die "AGENT_REMOTE_CONTROL must be 1 or 0" ;;
+    esac
+    # These settings take effect only after a daemon restart. Restart first, so they
     # are in effect even if the preset step below stops.
     sbx daemon restart || die "sbx daemon restart failed; SSH agent forwarding may still be on. Re-run agentctl setup."
     daemon_ready || die "the sbx daemon did not come back after a restart. Re-run agentctl setup."

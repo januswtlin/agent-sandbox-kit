@@ -599,6 +599,20 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(len(self.global_allows(calls)), self.hosts)
 
 
+    def test_remote_control_is_changed_only_when_asked_and_before_the_restart(self):
+        for value, expected in (("1", "settings set claude.remoteControl true"),
+                                ("0", "settings set claude.remoteControl false")):
+            with self.subTest(value=value):
+                self.policy.write_text("")
+                run, calls = self.agentctl("setup", AGENT_REMOTE_CONTROL=value)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertLess(calls.index(expected), calls.index("daemon restart"))
+                self.log.unlink()
+        _, calls = self.agentctl("setup")
+        self.assertFalse(any("remoteControl" in c for c in calls))
+        run, _ = self.agentctl("setup", AGENT_REMOTE_CONTROL="yes")
+        self.assertNotEqual(run.returncode, 0)
+
     def test_a_listing_the_kit_cannot_count_stops_setup(self):
         self.preset("allow-all", 0)
         run, calls = self.agentctl("setup")
