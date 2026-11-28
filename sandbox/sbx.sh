@@ -49,6 +49,17 @@ state="${XDG_STATE_HOME:-$HOME/.local/state}/agent-sandbox-kit"
 
 die() { echo "$*" >&2; exit 1; }
 
+# AGENT_TIMING=1: seconds since the command started, per step, on stderr (from the
+# sandbox-creating subprocess too, whose output goes to the run's log and is shown).
+timing() {
+  [ "${AGENT_TIMING:-0}" = "1" ] || return 0
+  python3 -I -c 'import sys, time; print(f"timing: {time.time() - float(sys.argv[1]):6.2f}s {sys.argv[2]}", file=sys.stderr)' \
+    "$AGENT_TIMING_T0" "$1"
+}
+if [ "${AGENT_TIMING:-0}" = "1" ] && [ -z "${AGENT_TIMING_T0:-}" ]; then
+  AGENT_TIMING_T0="$(python3 -I -c 'import time; print(time.time())')"; export AGENT_TIMING_T0
+fi
+
 # How often the sbx proxy asks the host helper for a fresh GitHub token, and how long
 # a token the helper hands out must still be valid. A token lives 60 minutes and the
 # proxy keeps the one it got until it asks again, so the second must be larger than
@@ -170,46 +181,66 @@ no_secrets_in_tree() {
     die "The git configuration of $project holds a credential setting (credential.*, http.*.extraheader, or a url.*.insteadOf with a user in it), which the sandbox could read. Remove it from .git/config."
   fi
 }
-probe() {  # probe NAME URL [direct] -> prints "HTTP <code>", NONE or NOCURL; nothing if sbx exec failed
-  # "direct" bypasses any proxy the sandbox is told about, to see whether the VM can
-  # reach the internet without going through the sbx proxy at all.
+probe_all() {  # probe_all NAME SPEC... -> one line per SPEC, in order: "HTTP <code>", NONE, NOCURL or empty
+  # SPEC is proxy:URL or direct:URL. "direct" bypasses any proxy the sandbox is told
+  # about, to see whether the VM can reach the internet without the sbx proxy at all.
+  # All probes run at once in one `sbx exec`; each line is empty if that failed.
+  local name="$1"; shift
   # shellcheck disable=SC2016  # expanded by the shell inside the sandbox
-  sbx exec "$1" -- sh -c 'command -v curl >/dev/null 2>&1 || { echo NOCURL; exit 0; }
-    if [ "$2" = direct ]; then set -- "$1" --noproxy "*"; else set -- "$1"; fi
-    code="$(curl -sS -o /dev/null -m 10 -w "%{http_code}" "$@" 2>/dev/null)" || code=000
-    if [ "$code" = "000" ]; then echo NONE; else echo "HTTP $code"; fi' sh "$2" "${3:-}" 2>/dev/null | tail -n 1 || true
+  sbx exec "$name" -- sh -c '
+    if ! command -v curl >/dev/null 2>&1; then for s; do echo NOCURL; done; exit 0; fi
+    d="$(mktemp -d)"; i=0
+    for s; do
+      i=$((i + 1))
+      (
+        url="${s#*:}"
+        if [ "${s%%:*}" = direct ]; then set -- --noproxy "*"; else set --; fi
+        code="$(curl -sS -o /dev/null -m 10 -w "%{http_code}" "$@" "$url" 2>/dev/null)" || code=000
+        if [ "$code" = 000 ]; then echo NONE; else echo "HTTP $code"; fi > "$d/$i"
+      ) &
+    done
+    wait
+    i=0; for s; do i=$((i + 1)); cat "$d/$i" 2>/dev/null || echo; done
+    rm -rf "$d"' agentctl-probe "$@" 2>/dev/null || true
 }
 verify_network() {  # verify_network NAME NETWORK
-  local result url
+  local specs=() results=() line i spec url result
   cannot_check() {
     [ "${AGENT_SKIP_NETWORK_PROBE:-0}" = "1" ] && return 0
     die "cannot check what sandbox $1 can reach: $2.
 To proceed without the check: AGENT_SKIP_NETWORK_PROBE=1"
   }
-  result="$(probe "$1" https://github.com/)"
-  case "$result" in
-    "HTTP 2"??|"HTTP 3"??) ;;
-    *) cannot_check "$1" "github.com, which is on the allowlist, did not answer from inside it (${result:-sbx exec failed})" ;;
-  esac
-  for url in https://example.com/ $([ "$2" = "build" ] || echo https://registry.npmjs.org/); do
-    result="$(probe "$1" "$url")"
-    case "$result" in
-      NONE|"HTTP 4"??|"HTTP 5"??) ;;
-      "HTTP 2"??|"HTTP 3"??) die "sandbox $1 can reach $url, which no rule of this project allows for it.
+  # Must answer: on the allowlist. Must be blocked through the proxy: no rule allows
+  # them (registries only without --build-network). Must not answer around the proxy,
+  # by name and by address: any answer means a way out that no allowlist governs.
+  specs=(proxy:https://github.com/ proxy:https://example.com/)
+  [ "$2" = "build" ] || specs+=(proxy:https://registry.npmjs.org/)
+  specs+=(direct:https://example.com/ direct:https://1.1.1.1/)
+  while IFS= read -r line; do results+=("$line"); done < <(probe_all "$1" "${specs[@]}")
+  for i in "${!specs[@]}"; do
+    spec="${specs[$i]}"; url="${spec#*:}"; result="${results[$i]:-}"
+    case "$i:${spec%%:*}" in
+      0:proxy)
+        case "$result" in
+          "HTTP 2"??|"HTTP 3"??) ;;
+          *) cannot_check "$1" "github.com, which is on the allowlist, did not answer from inside it (${result:-sbx exec failed})" ;;
+        esac ;;
+      *:proxy)
+        case "$result" in
+          NONE|"HTTP 4"??|"HTTP 5"??) ;;
+          "HTTP 2"??|"HTTP 3"??) die "sandbox $1 can reach $url, which no rule of this project allows for it.
 The sbx network preset is not deny-all, or a machine-wide rule allows it. See docs/setup.md in the kit." ;;
-      *) cannot_check "$1" "${result:-sbx exec failed}" ;;
-    esac
-  done
-  # Around the proxy: by name and by address. Any answer at all means the VM has a
-  # way out that no allowlist governs.
-  for url in https://example.com/ https://1.1.1.1/; do
-    result="$(probe "$1" "$url" direct)"
-    # As above, a 4xx or 5xx is taken for a refusal by whatever answered in the host's
-    # place (a transparent proxy would). To be confirmed on real sbx.
-    case "$result" in
-      NONE|"HTTP 4"??|"HTTP 5"??) ;;
-      "HTTP 2"??|"HTTP 3"??) die "sandbox $1 reached $url without the proxy: the VM has direct network access. Do not use it." ;;
-      *) cannot_check "$1" "${result:-sbx exec failed}" ;;
+          *) cannot_check "$1" "${result:-sbx exec failed}" ;;
+        esac ;;
+      *:direct)
+        # As above, a 4xx or 5xx is taken for a refusal by whatever answered in the
+        # host's place (a transparent proxy would). On sbx v0.54.1 a direct
+        # connection was cut during the TLS handshake (NONE).
+        case "$result" in
+          NONE|"HTTP 4"??|"HTTP 5"??) ;;
+          "HTTP 2"??|"HTTP 3"??) die "sandbox $1 reached $url without the proxy: the VM has direct network access. Do not use it." ;;
+          *) cannot_check "$1" "${result:-sbx exec failed}" ;;
+        esac ;;
     esac
   done
 }
@@ -261,9 +292,12 @@ create() {  # create NAME HARNESS SCOPE NETWORK SETTINGS_FILE RECORD
     echo "sandbox $1 already exists. Remove it first: sbx rm --force $1" >&2; exit 3
   fi
   printf '%s\n' "$1" > "$6"
+  timing "checks before create"
   (cd "$project" && sbx create --clone --name "$1" "$2" .)
+  timing "sbx create"
   # The real token never enters the VM: the proxy asks the helper when it needs one.
   sbx secret set github --sandbox "$1" --command "$helper-$3" --refresh "${TOKEN_REFRESH_MINUTES}m"
+  timing "sbx secret set (runs the token helper)"
   if [ "$4" = "build" ]; then allow_hosts "$here/allowlist-build.txt" --sandbox "$1"; fi
   # Ollama on the host, for this sandbox only.
   if [ "$2" = "ollama" ]; then sbx policy allow network --sandbox "$1" localhost:11434; fi
@@ -272,7 +306,9 @@ create() {  # create NAME HARNESS SCOPE NETWORK SETTINGS_FILE RECORD
     sbx exec "$1" -- mkdir -p /home/agent/.claude
     sbx cp "$5" "$1:/home/agent/.claude/settings.json"
   fi
+  timing "rules and settings"
   verify_network "$1" "$4"
+  timing "network probes"
   echo "sandbox $1: token=$3 network=$4"
 }
 
@@ -302,8 +338,10 @@ leftovers() {
 # arrange its removal however the run ends. Sets $name and $log.
 start() {
   need_sbx
+  timing "start"
   repository
   install_helper
+  timing "repository and helper"
   valid_harness "$1"; valid_label "$5"
   [ -f "$4" ] || die "no such settings file: $4"
   mkdir -p "$log_dir"
@@ -326,6 +364,7 @@ start() {
   cleanup() {
     if [ "$(head -n 1 "$record" 2>/dev/null)" = "$name" ]; then
       if sbx rm --force "$name" >> "$log" 2>&1; then
+        timing "sbx rm"
         rm -f "$record"
       else
         echo "WARNING: could not remove sandbox $name. When no run of this repository is active: agentctl clean" >&2
@@ -346,6 +385,8 @@ start() {
     cat "$log" >&2
     exit 1
   fi
+  [ "${AGENT_TIMING:-0}" = "1" ] && grep '^timing:' "$log" >&2
+  timing "sandbox ready"
 }
 
 case "${1:-}" in
@@ -500,7 +541,9 @@ PYBUNDLE
     # placeholder. Never the tokens themselves.
     issued="$(tr '\n' ' ' < "$helper_dir/issued-read.sha256" 2>/dev/null || true)"
     [ -n "$issued" ] || echo "note: the helper has recorded no token yet; the github token check cannot compare" >&2
+    timing "tools copied in"
     sbx exec "$name" -- env AGENT_ISSUED_TOKEN_SHA256="$issued" sh -c 'mkdir -p /tmp/agentctl && tar -xf /tmp/agentctl-tools.tar -C /tmp/agentctl && python3 -I /tmp/agentctl/tools/run.py doctor --inside' || status=$?
+    timing "doctor --inside"
     exit "$status"
     ;;
   *)
