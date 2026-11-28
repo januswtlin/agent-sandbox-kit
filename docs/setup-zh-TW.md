@@ -281,10 +281,17 @@ sbx ls
 sbx rm --force NAME
 ```
 
-sandbox 的 GitHub token 每 50 分鐘更換一次，所以一次執行要跑多久都可以。在 sandbox 裡，GitHub 的回應可以告訴你問題出在哪一邊：
+sandbox 的 GitHub token 每 45 分鐘更換一次，所以一次執行要跑多久都可以。在 sandbox 裡，git 和 `gh` 印出的訊息可以告訴你問題出在哪一邊：
 
-- **401**（`Bad credentials`）：token 已過期，或根本沒有被注入。代表更新機制沒有運作，是 kit 或 sbx 的問題，不是權限被拒。記下 sandbox 啟動後經過了多久，回報給維護者。
-- **403**：token 有效，但不被允許做這件事：`--read-only` 的 token 試圖 push、被 ruleset 擋下的 push、token 沒有的權限。這是邊界在正常運作，不要重試。
+| 你看到的 | 意思 | 該怎麼做 |
+|---|---|---|
+| git：`fatal: Authentication failed for 'https://github.com/…'` 或 `could not read Username … terminal prompts disabled`；`gh` 或 API：`HTTP 401: Bad credentials` | token 已過期，或根本沒有被注入：更新機制沒有運作。是 kit 或 sbx 的問題，不是權限被拒 | 記下 sandbox 已經執行了多久、Mac 是否睡眠過，並回報 |
+| git：`remote: Permission to OWNER/REPO.git denied to …[bot]` 以及 `The requested URL returned error: 403` | token 有效，但不能 push（`--read-only` 的執行） | 這是邊界在正常運作，不要重試 |
+| git：`remote: error: GH013: Repository rule violations found` 以及 `! [remote rejected] … (push declined due to repository rule violations)` | ruleset 擋下了這次 push（預設 branch、tag） | 這是邊界在正常運作，不要重試 |
+| `gh` 或 API：對一個你知道存在的 repo 回 `HTTP 404` | token 只限一個 repo，而這是另一個 | 符合預期 |
+| `gh` 或 API：`HTTP 403`，訊息中有 `rate limit` | GitHub 的速率限制，不是權限被拒 | 等一下再試 |
+
+尚未驗證：Mac 睡眠時，更新的計時器是否繼續運作。如果會暫停，sandbox 醒來時可能握著過期的 token，下一次更新會在 45 分鐘內換掉它。checklist 的 C23 會測試這一點。
 
 現在請執行 [checklist](checklist-zh-TW.md)。這是唯一能知道邊界在你的 Mac 上是否成立的方法。
 

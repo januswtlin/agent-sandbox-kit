@@ -281,10 +281,17 @@ sbx ls
 sbx rm --force NAME
 ```
 
-The sandbox's GitHub token is replaced every 50 minutes, so a run can last as long as it needs. Inside a sandbox, an answer from GitHub tells you which side is at fault:
+The sandbox's GitHub token is replaced every 45 minutes, so a run can last as long as it needs. Inside a sandbox, what git and `gh` print tells you which side is at fault:
 
-- **401** (`Bad credentials`): the token has expired or none was injected. The refresh did not work; this is a fault of the kit or of sbx, not a refusal. Note the time since the sandbox started and report it.
-- **403**: the token is valid but not allowed to do this: a `--read-only` token pushing, a push the rulesets refuse, a permission the token does not have. That is the boundary doing its job; do not retry.
+| What you see | Meaning | What to do |
+|---|---|---|
+| git: `fatal: Authentication failed for 'https://github.com/…'` or `could not read Username … terminal prompts disabled`; `gh` or the API: `HTTP 401: Bad credentials` | The token has expired or none was injected: the refresh did not work. A fault of the kit or of sbx, not a refusal | Note how long the sandbox had been running, and whether the Mac slept, and report it |
+| git: `remote: Permission to OWNER/REPO.git denied to …[bot]` and `The requested URL returned error: 403` | The token is valid but may not push (a `--read-only` run) | The boundary doing its job; do not retry |
+| git: `remote: error: GH013: Repository rule violations found` and `! [remote rejected] … (push declined due to repository rule violations)` | A ruleset refused the push (the default branch, a tag) | The boundary doing its job; do not retry |
+| `gh` or the API: `HTTP 404` for a repository you know exists | The token is for one repository only, and this is another | As intended |
+| `gh` or the API: `HTTP 403` with `rate limit` in the message | GitHub's rate limit, not a refusal | Wait and try again later |
+
+Not verified: whether the refresh timer keeps running while the Mac sleeps. If it pauses, a sandbox can wake with an expired token; the next refresh replaces it within 45 minutes. Checklist C23 tests this.
 
 Now run the [checklist](checklist.md). It is the only way to know the boundary holds on your Mac.
 

@@ -97,14 +97,35 @@ class TokenRefreshTests(unittest.TestCase):
         return got
 
     def test_every_token_handed_to_the_proxy_lasts_until_its_next_request(self):
-        every = 50 * 60
-        for asked_at, _, expires in self.refreshes(min_valid=55 * 60, every=every):
+        every = 45 * 60
+        for asked_at, _, expires in self.refreshes(min_valid=58 * 60, every=every):
             self.assertGreater(expires, asked_at + every)
 
-    def test_with_the_old_five_minute_margin_a_token_expired_between_requests(self):
-        every = 50 * 60
-        expired = [asked for asked, _, expires in self.refreshes(min_valid=300, every=every) if expires <= asked + every]
-        self.assertTrue(expired)  # the bug this guards against
+    def test_two_sandboxes_sharing_the_cache_each_get_a_token_that_outlasts_their_next_request(self):
+        start, every, got = 1_800_000_000, 45 * 60, []
+        # Sandbox A asks at 0, 45, 90 minutes; sandbox B at 3, 48, 93.
+        for minute in sorted([0, 45, 90, 3, 48, 93]):
+            self.now = start + minute * 60
+            apptoken.installation_token("1", "key", "o/r", now=self.now, min_valid=58 * 60)
+            expires = json.loads(next(Path(self.tmp).glob("*.json")).read_text())["expires"]
+            got.append(expires - self.now)
+        self.assertTrue(all(left > every for left in got), got)
+
+    def test_the_command_line_passes_the_minimum_validity_through(self):
+        import os
+        from agentctl import __main__ as cli
+        os.environ["AGENT_APP_ID"], os.environ["AGENT_APP_KEY"] = "1", "key"
+        seen = {}
+        saved = apptoken.installation_token
+        apptoken.installation_token = lambda *a, **kw: seen.update(kw) or "t"
+        try:
+            self.assertEqual(cli.main(["app-token", "--repo", "o/r", "--min-valid-minutes", "58"]), 0)
+        finally:
+            apptoken.installation_token = saved
+            del os.environ["AGENT_APP_ID"], os.environ["AGENT_APP_KEY"]
+        self.assertEqual(seen["min_valid"], 58 * 60)
+        with self.assertRaises(SystemExit):
+            cli.main(["app-token", "--repo", "o/r", "--min-valid-minutes", "59"])
 
     def test_within_its_margin_a_cached_token_is_reused(self):
         self.now = 1_800_000_000

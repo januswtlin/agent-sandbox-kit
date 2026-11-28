@@ -53,10 +53,13 @@ die() { echo "$*" >&2; exit 1; }
 # a token the helper hands out must still be valid. A token lives 60 minutes and the
 # proxy keeps the one it got until it asks again, so the second must be larger than
 # the first: otherwise a token cached at the last request would expire in between.
-TOKEN_REFRESH_MINUTES=50
-TOKEN_MIN_VALID_MINUTES=55
-[ "$TOKEN_MIN_VALID_MINUTES" -gt "$TOKEN_REFRESH_MINUTES" ] && [ "$TOKEN_MIN_VALID_MINUTES" -lt 60 ] \
-  || die "TOKEN_MIN_VALID_MINUTES must be above TOKEN_REFRESH_MINUTES and below 60"
+# The difference (13 minutes) is the slack for a late refresh plus the Mac's clock
+# running behind GitHub's. The minimum must stay below GitHub's 60-minute lifetime:
+# a freshly minted token is always handed out, a cached one only above the minimum.
+TOKEN_REFRESH_MINUTES=45
+TOKEN_MIN_VALID_MINUTES=58
+[ "$TOKEN_MIN_VALID_MINUTES" -gt "$TOKEN_REFRESH_MINUTES" ] && [ "$TOKEN_MIN_VALID_MINUTES" -le 58 ] \
+  || die "TOKEN_MIN_VALID_MINUTES must be above TOKEN_REFRESH_MINUTES and at most 58"
 need_sbx() { command -v sbx >/dev/null || die "sbx not found. Install Docker Sandboxes first: https://docs.docker.com/ai/sandboxes/"; }
 
 # The kit's own tooling, isolated from the current directory and from PYTHONPATH.

@@ -109,6 +109,8 @@ def installation_token(app_id: str, key_path: str | Path, repo: str, now: float 
     names that set. A caller that holds on to the token until it next asks (the sbx
     proxy, which asks every --refresh interval) must set `min_valid` above that
     interval: a cached token with less left would expire before the next request.
+    It must also stay below GitHub's 60-minute token lifetime, or a cached token is
+    never reused (a freshly minted one is always returned).
     """
     if not valid_repo(repo):
         raise ValueError(f"not a repository name: {repo!r}")
