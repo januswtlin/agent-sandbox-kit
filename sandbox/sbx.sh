@@ -144,6 +144,8 @@ exec "$py" -I "$kit/tools/run.py" app-token --repo "\$repo" --min-valid-minutes 
 EOF
   chmod 700 "$helper.new"
   mv -f "$helper.new" "$helper"
+  # Older versions had a helper per profile; nothing points at those any more.
+  rm -f "$helper-write" "$helper-read" "$helper_dir/issued-write.sha256" "$helper_dir/issued-read.sha256"
 }
 
 no_secrets_in_tree() {
@@ -412,6 +414,9 @@ start() {
       if sbx rm --force "$name" >> "$log" 2>&1; then
         timing "sbx rm"
         rm -f "$record"
+        # Only once the sandbox is gone; a failure here is a warning, not the run's status.
+        prune_refs "$name" > /dev/null 2>> "$log" \
+          || echo "warning: could not remove refs/sandboxes/$name/ from $project; agentctl clean will try again" >&2
       else
         echo "WARNING: could not remove sandbox $name. When no run of this repository is active: agentctl clean" >&2
       fi
@@ -433,6 +438,22 @@ start() {
   fi
   [ "${AGENT_TIMING:-0}" = "1" ] && grep '^timing:' "$log" >&2
   timing "sandbox ready"
+}
+
+# sbx mirrors each sandbox's branches into the host repository as
+# refs/sandboxes/NAME/..., and keeps them after the sandbox is gone so that
+# unpushed work can be recovered. Work is meant to be pushed, so the kit removes
+# them: a sandbox's own when the kit removes that sandbox, and in `clean` those
+# of sandboxes sbx no longer lists.
+prune_refs() {  # prune_refs NAME: remove refs/sandboxes/NAME/*; prints how many
+  local refs ref n=0
+  refs="$(hgit -C "$project" for-each-ref --format='%(refname)' "refs/sandboxes/$1/")" || return 1
+  while IFS= read -r ref; do
+    [ -n "$ref" ] || continue
+    hgit -C "$project" update-ref -d "$ref" || return 1
+    n=$((n + 1))
+  done <<< "$refs"
+  echo "$n"
 }
 
 copy_tools() {  # copy_tools NAME: the kit's tools, unpacked by the agent user at /tmp/agentctl
@@ -574,14 +595,17 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
     fi
     agentctl github-check-host prepare --repo "$full" --stamp "$gh_stamp" > "$prep_file" \
       || die "could not prepare $full with gh."
-    gh_pr=""; gh_tag=""; gh_rulesets="no"
+    gh_pr=""; gh_pr_opened=""; gh_tag=""; gh_rulesets="no"
     while IFS='=' read -r key value; do
-      case "$key" in pr) gh_pr="$value" ;; tag) gh_tag="$value" ;; rulesets) gh_rulesets="$value" ;; esac
+      case "$key" in
+        pr) gh_pr="$value" ;; pr_opened) gh_pr_opened="$value" ;; tag) gh_tag="$value" ;; rulesets) gh_rulesets="$value" ;;
+      esac
     done < "$prep_file"
     [ "$gh_rulesets" = "yes" ] || echo "note: the main, main-merge and tags rulesets are not all active on $full; section D is skipped (agentctl rulesets $full)." >&2
-    [ -n "$gh_pr" ] || echo "note: no mergeable pull request could be opened as you; D3 and C17's comment are skipped." >&2
+    [ -n "$gh_pr" ] || echo "note: no mergeable pull request could be opened as you; D3 is skipped." >&2
+    [ -n "$gh_pr_opened" ] || echo "note: no pull request could be opened as you; C17's comment is skipped." >&2
     echo "Trying the agent token in a fresh sandbox..." >&2
-    bash "${BASH_SOURCE[0]}" _github-phase agent "$gh_stamp" "$gh_pr" "$gh_tag" "$gh_rulesets" >> "$gh_results" \
+    bash "${BASH_SOURCE[0]}" _github-phase agent "$gh_stamp" "$gh_pr" "$gh_tag" "$gh_rulesets" 70 "$gh_pr_opened" >> "$gh_results" \
       || echo "note: the sandbox did not finish; its items are reported as missing." >&2
     agentctl github-check-host report --repo "$full" --stamp "$gh_stamp" --prep-file "$prep_file" < "$gh_results" || status=$?
     exit "$status"
@@ -589,12 +613,12 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
   _github-phase)
     # Internal: one sandbox with the agent token, the items of one phase, then removed.
     # Own names: `repository` sets `tag` for itself.
-    gh_phase="${2:?}"; gh_stamp="${3:?}"; gh_pr="${4:-}"; gh_tag="${5:-}"; gh_rulesets="${6:-no}"; gh_minutes="${7:-70}"
+    gh_phase="${2:?}"; gh_stamp="${3:?}"; gh_pr="${4:-}"; gh_tag="${5:-}"; gh_rulesets="${6:-no}"; gh_minutes="${7:-70}"; gh_pr_opened="${8:-}"
     start claude base "$here/claude-settings.json" ghcheck
     copy_tools "$name"
     sbx exec "$name" -- python3 -I /tmp/agentctl/tools/run.py github-check-inside --phase "$gh_phase" \
       --repo "$full" --stamp "$gh_stamp" --dir "$project" --pr "$gh_pr" --tag "$gh_tag" --rulesets "$gh_rulesets" \
-      --minutes "$gh_minutes"
+      --minutes "$gh_minutes" --pr-opened "$gh_pr_opened"
     ;;
   _create)
     # Internal: one sandbox, in a process of its own (see create).
@@ -667,6 +691,25 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
       fi
       rm -f "$rec"
     done
+    # The mirrored refs of sandboxes sbx no longer lists (see prune_refs); never
+    # those of a listed one.
+    listed="$(sbx ls 2>/dev/null)" || die "cannot list the sandboxes"
+    gone="$(hgit -C "$project" for-each-ref --format='%(refname)' refs/sandboxes/ | sed -n 's|^refs/sandboxes/\([^/][^/]*\)/.*|\1|p' | sort -u)" \
+      || die "cannot list the refs/sandboxes/ refs of $project"
+    pruned=0
+    while IFS= read -r sandbox; do
+      [ -n "$sandbox" ] || continue
+      if printf '%s\n' "$listed" | tr -s '[:blank:]' '\n' | grep -qxF -- "$sandbox"; then continue; fi
+      if n="$(prune_refs "$sandbox")"; then
+        pruned=$((pruned + n))
+      else
+        echo "could not remove every ref under refs/sandboxes/$sandbox/" >&2
+      fi
+    done <<< "$gone"
+    if [ "$pruned" -gt 0 ]; then
+      echo "removed $pruned refs/sandboxes/ ref(s) that sbx kept from sandboxes that no longer exist"
+      echo "(sbx keeps them so unpushed work can be recovered; work is meant to be pushed)"
+    fi
     ;;
   check)
     shift

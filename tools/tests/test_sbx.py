@@ -33,6 +33,11 @@ if [ "$1" = cp ] && [ -n "${SBX_CP_MODES:-}" ] && [ "${3##*:}" = /tmp/agentctl-t
   python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$2" >> "$SBX_CP_MODES"
   cp "$2" "$SBX_CP_MODES.tar"
 fi
+# SBX_MIRROR: as sbx does, mirror the new sandbox's branch into the host repository.
+if [ "$1" = create ] && [ -n "${SBX_MIRROR:-}" ]; then
+  git -C "$SBX_MIRROR" update-ref "refs/sandboxes/$4/main" HEAD
+  [ "${SBX_MIRROR_LOCK:-}" = 1 ] && : > "$SBX_MIRROR/.git/refs/sandboxes/$4/main.lock"
+fi
 case "$1" in
   ls) [ -n "${SBX_LIST:-}" ] && printf '%s\n' $SBX_LIST; exit 0 ;;
   exec)
@@ -138,6 +143,68 @@ class SbxTests(unittest.TestCase):
         text = (helper_dir / "github-token").read_text()
         self.assertNotIn("--profile", text)
         self.assertIn('--record "$here/issued.sha256"', text)
+
+    def test_the_helpers_of_older_versions_are_removed(self):
+        helper_dir = self.tmp / "state/agent-sandbox-kit/helpers/o/r"
+        helper_dir.mkdir(parents=True)
+        old = ["github-token-write", "github-token-read", "issued-write.sha256", "issued-read.sha256"]
+        for name in old:
+            (helper_dir / name).write_text("old\n")
+        run, _ = self.agentctl("run", "--prompt", "x")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        for name in old:
+            self.assertFalse((helper_dir / name).exists(), name)
+        self.assertTrue((helper_dir / "github-token").exists())
+
+    def git(self, *a):
+        return subprocess.run(["git", "-C", str(self.repo), *a], check=True, capture_output=True, text=True,
+                              env=dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+                                       GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")).stdout
+
+    def test_a_run_removes_its_own_sandboxs_mirrored_refs_and_no_others(self):
+        self.git("commit", "-q", "--allow-empty", "-m", "x")
+        self.git("update-ref", "refs/sandboxes/ag-other/main", "HEAD")
+        for args in (("run", "--prompt", "x"), ("check",)):
+            with self.subTest(args=args):
+                self.log.unlink(missing_ok=True)
+                run, calls = self.agentctl(*args, SBX_MIRROR=str(self.repo))
+                self.assertEqual(run.returncode, 0, run.stderr)
+                name = next(c for c in calls if c.startswith("create")).split("--name ")[1].split()[0]
+                left = self.git("for-each-ref", "--format=%(refname)").split()
+                self.assertNotIn(f"refs/sandboxes/{name}/main", left)
+                self.assertIn("refs/sandboxes/ag-other/main", left)
+
+    def test_refs_stay_when_the_sandbox_could_not_be_removed(self):
+        self.git("commit", "-q", "--allow-empty", "-m", "x")
+        run, calls = self.agentctl("run", "--prompt", "x", SBX_MIRROR=str(self.repo), SBX_FAIL="rm")
+        name = next(c for c in calls if c.startswith("create")).split("--name ")[1].split()[0]
+        self.assertIn(f"refs/sandboxes/{name}/main", self.git("for-each-ref", "--format=%(refname)").split())
+
+    def test_a_failure_to_remove_the_refs_warns_without_changing_the_runs_status(self):
+        self.git("commit", "-q", "--allow-empty", "-m", "x")
+        run, _ = self.agentctl("run", "--prompt", "x", SBX_MIRROR=str(self.repo), SBX_MIRROR_LOCK="1")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("could not remove refs/sandboxes/", run.stderr)
+
+    def test_clean_prunes_the_refs_sbx_kept_of_sandboxes_it_no_longer_lists(self):
+        git = self.git
+        git("commit", "-q", "--allow-empty", "-m", "x")
+        for ref in ("refs/sandboxes/ag-gone/main", "refs/sandboxes/ag-gone/agent/x", "refs/sandboxes/ag-gone-too/main",
+                    "refs/sandboxes/ag-alive/main", "refs/heads/keep", "refs/tags/keep"):
+            git("update-ref", ref, "HEAD")
+        # ag-gone is a prefix of a listed name; only an exact name counts as listed.
+        run, _ = self.agentctl("clean", SBX_LIST="ag-alive ag-gone-x")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        left = git("for-each-ref", "--format=%(refname)").split()
+        self.assertIn("refs/sandboxes/ag-alive/main", left)
+        self.assertIn("refs/heads/keep", left)
+        self.assertIn("refs/tags/keep", left)
+        self.assertFalse([r for r in left if r.startswith(("refs/sandboxes/ag-gone/", "refs/sandboxes/ag-gone-too/"))], left)
+        self.assertIn("removed 3 refs/sandboxes/", run.stdout)
+        self.assertIn("meant to be pushed", run.stdout)
+        # Nothing left to prune: nothing is said.
+        run, _ = self.agentctl("clean", SBX_LIST="ag-alive")
+        self.assertNotIn("refs/sandboxes/", run.stdout)
 
     def test_build_network_adds_the_registries(self):
         _, calls = self.agentctl("run", "codex", "--build-network", "--prompt", "look")
@@ -438,7 +505,7 @@ case "$*" in
   *rulesets*) echo "main main-merge tags" ;;
   *.object.sha*) echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
   *"pulls --method POST"*) echo 12 ;;
-  *.mergeable*) echo true ;;
+  *.mergeable*) echo "${GH_MERGEABLE:-true}" ;;
   *"state=open&head="*"-pr "*) echo 12 ;;
   *git/ref/tags/*) echo "HTTP 404" >&2; exit 1 ;;
   *) echo "{}" ;;
@@ -488,6 +555,7 @@ class GithubCheckTests(unittest.TestCase):
         self.assertEqual(len(inside), 1)
         self.assertIn("--phase agent", inside[0])
         self.assertIn("--pr 12", inside[0])
+        self.assertIn("--pr-opened 12", inside[0])
         self.assertIn("--rulesets yes", inside[0])
         self.assertEqual(sum(c.startswith("rm --force") for c in calls), 1)   # the sandbox removed
         gh = self.gh_calls()
@@ -496,6 +564,18 @@ class GithubCheckTests(unittest.TestCase):
         # The fake sandbox reports nothing, so every item is missing: a failure.
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("no result", run.stdout)
+
+
+class GithubCheckUnmergeableTests(GithubCheckTests):
+    def test_a_pull_request_that_is_not_mergeable_still_serves_c17_but_not_d3(self):
+        _, calls = self.agentctl("github-check", "o/r", AGENT_GITHUB_CHECK_YES="1", GH_MERGEABLE="false")
+        inside = next(c for c in calls if "github-check-inside" in c)
+        self.assertIn("--pr  --tag", inside)          # nothing for D3
+        self.assertIn("--pr-opened 12", inside)       # but C17 can comment on it
+
+    test_it_refuses_a_repository_other_than_the_one_named = None
+    test_without_the_repository_typed_back_nothing_is_changed = None
+    test_it_tries_the_agent_token_in_one_sandbox_and_cleans_up = None
 
 
 class GithubCheckLongTests(GithubCheckTests):

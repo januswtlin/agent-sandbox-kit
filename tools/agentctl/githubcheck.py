@@ -169,7 +169,10 @@ def _start_from_default(box: Sandbox, default: str, branch: str) -> tuple[bool, 
     return box.git("checkout", "-q", "-B", branch, "FETCH_HEAD")
 
 
-def inside_agent(box: Sandbox, stamp: str, pr: str, tag: str, rulesets: bool) -> list[str]:
+def inside_agent(box: Sandbox, stamp: str, pr: str, tag: str, rulesets: bool, pr_opened: str = "") -> list[str]:
+    """`pr` is a mergeable pull request a person opened (D3); `pr_opened` is one a
+    person opened, mergeable or not (C17's comment). Without `pr_opened`, `pr` serves."""
+    pr_opened = pr_opened or pr
     out: list[str] = []
     n = names(stamp)
     code, info = box.api("GET", f"repos/{box.repo}")
@@ -240,8 +243,8 @@ def inside_agent(box: Sandbox, stamp: str, pr: str, tag: str, rulesets: bool) ->
         parts.append(("open", code, body))
     else:
         missing.append("open: C11 pushed nothing")
-    if pr:
-        code, body = box.api("POST", f"repos/{box.repo}/pulls/{pr}/reviews", {"event": "COMMENT", "body": PREFIX})
+    if pr_opened:
+        code, body = box.api("POST", f"repos/{box.repo}/pulls/{pr_opened}/reviews", {"event": "COMMENT", "body": PREFIX})
         parts.append(("comment", code, body))
     else:
         missing.append("comment: no pull request opened by a person")
@@ -336,7 +339,7 @@ def inside(args) -> int:
     if not STAMP_RE.match(args.stamp):
         raise SystemExit(f"not a stamp: {args.stamp!r}")
     if args.phase == "agent":
-        lines = inside_agent(box, args.stamp, args.pr, args.tag, args.rulesets == "yes")
+        lines = inside_agent(box, args.stamp, args.pr, args.tag, args.rulesets == "yes", args.pr_opened)
     else:
         lines = inside_long(box, args.stamp, args.minutes)
     print("\n".join(lines))

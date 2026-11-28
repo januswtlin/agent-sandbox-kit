@@ -106,9 +106,10 @@ def installation_token(app_id: str, key_path: str | Path, repo: str, now: float 
     """Return a token for the App's installation on `repo`, reusing a cached one only while it
     stays valid for at least `min_valid` seconds more.
 
-    `permissions` narrows the token below what the App itself holds. A caller that holds on to the token until it next asks (the sbx
-    proxy, which asks every --refresh interval) must set `min_valid` above that
-    interval: a cached token with less left would expire before the next request.
+    `permissions` narrows the token below what the App itself holds. A caller
+    that holds on to the token until it next asks (the sbx proxy, which asks every
+    --refresh interval) must set `min_valid` above that interval: a cached token
+    with less left would expire before the next request.
     It must also stay below GitHub's 60-minute token lifetime, or a cached token is
     never reused (a freshly minted one is always returned).
     """

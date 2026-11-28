@@ -201,6 +201,17 @@ class InsideTests(unittest.TestCase):
         # A refusal still fails, even when the other half was not tried.
         self.assertEqual(self.agent(FakeGitHub(api={"/pulls": (403, FORBIDDEN)}), pr="")["C17"], "FAIL")
 
+    def test_c17_comments_on_a_pull_request_a_person_opened_even_if_it_is_not_mergeable(self):
+        github = FakeGitHub()
+        urls = []
+        real_curl = github.curl
+        github.curl = lambda cmd: (urls.append(cmd[-1]), real_curl(cmd))[1]
+        lines = gc.inside_agent(self.box(github), "0000000a", pr="", tag="t", rulesets=True, pr_opened="12")
+        v = self.verdicts(lines)
+        self.assertEqual((v["C17"], v["D3"]), ("PASS", "SKIP"))   # D3 needs a mergeable one
+        self.assertTrue(any(u.endswith(f"repos/{REPO}/pulls/12/reviews") for u in urls))
+        self.assertFalse(any("/merge" in u for u in urls))
+
     def test_the_read_token_items_are_retired(self):
         ids = [item for item, _, _ in gc.ITEMS]
         for item in ("C12", "C20", "C24"):
