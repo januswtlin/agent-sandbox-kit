@@ -221,6 +221,32 @@ allow_hosts() {  # allow_hosts FILE [sbx policy options...]
   done < "$file"
 }
 
+host_count() {  # host_count FILE: the hosts allow_hosts would add
+  local n=0 line host
+  while IFS= read -r line; do
+    host="${line%%#*}"; host="$(echo "$host" | tr -d '[:space:]')"
+    [ -z "$host" ] || n=$((n + 1))
+  done < "$1"
+  echo "$n"
+}
+global_allow_count() {  # network allow rules that apply to all sandboxes, per `sbx policy ls`
+  local listing
+  listing="$(sbx policy ls)" || return 1
+  # Fails closed: a network summary in any other form (allow-all, say) is not a count.
+  echo "$listing" | awk '
+    $2 == "local" && $3 == "all" && /network:/ {
+      if (match($0, /network: [0-9]+ allow/)) { split(substr($0, RSTART, RLENGTH), f, " "); n += f[2] }
+      else if ($0 !~ /network: deny/) bad = 1
+    }
+    END { if (bad) exit 1; print n + 0 }'
+}
+daemon_ready() {  # the daemon answers again after a restart or reset
+  local _
+  # `sbx ls`, not `policy ls`: right after a reset there is no policy to list.
+  for _ in $(seq 1 30); do sbx ls >/dev/null 2>&1 && return 0; sleep 1; done
+  return 1
+}
+
 create() {  # create NAME HARNESS SCOPE NETWORK SETTINGS_FILE RECORD
   # Run as a process of its own (`sbx.sh _create`), never as `( create ... ) || ...`:
   # bash ignores errexit inside a command whose status is tested, so a failed
@@ -327,20 +353,41 @@ case "${1:-}" in
     need_sbx
     sbx settings set ssh.agentForwardingEnabled false
     sbx settings set skills.defaultMode off
-    # The allowlist only means something on top of a deny-all preset. sbx cannot change
-    # a preset in place, and resetting removes every custom rule on this machine, so
-    # that step needs your explicit say-so. Once set, a marker saves re-running it;
-    # the marker is a convenience only: every sandbox start checks the real thing.
-    preset_marker="$state/sbx-deny-all"
-    if [ "${AGENT_RESET_POLICY:-0}" = "1" ]; then sbx policy reset --force; rm -f "$preset_marker"; fi
-    if [ ! -e "$preset_marker" ]; then
-      sbx policy init deny-all || die "sbx already has a network preset. Re-run as: AGENT_RESET_POLICY=1 agentctl setup
-That removes ALL your existing sbx network rules and starts from deny-all."
-      mkdir -p "$(dirname "$preset_marker")" && : > "$preset_marker"
+    # Both settings take effect only after a daemon restart. Restart first, so they
+    # are in effect even if the preset step below stops.
+    sbx daemon restart || die "sbx daemon restart failed; SSH agent forwarding may still be on. Re-run agentctl setup."
+    daemon_ready || die "the sbx daemon did not come back after a restart. Re-run agentctl setup."
+    # The allowlist only means something on top of the deny-all preset. sbx sets a
+    # preset once and cannot change it in place; resetting removes every custom rule
+    # on this machine, so that step needs your explicit say-so. --no-input matters:
+    # without it, `policy reset` asks which preset to use and initialises it itself.
+    if [ "${AGENT_RESET_POLICY:-0}" = "1" ]; then
+      sbx --no-input policy reset --force || die "sbx policy reset failed; nothing was initialised. Re-run: AGENT_RESET_POLICY=1 agentctl setup"
+      daemon_ready || die "the sbx daemon did not come back after the reset. Re-run: AGENT_RESET_POLICY=1 agentctl setup"
     fi
-    sbx daemon restart
+    hosts="$(host_count "$here/allowlist.txt")"
+    if out="$(sbx --no-input policy init deny-all 2>&1)"; then
+      add_allows=1
+    else
+      case "$out" in
+        *already*initiali*) ;;
+        *) die "sbx policy init deny-all failed: $out
+Re-run agentctl setup; if a reset was under way, with AGENT_RESET_POLICY=1." ;;
+      esac
+      # sbx does not say which preset was chosen. deny-all leaves no global allow
+      # rule but the kit's own; "balanced" leaves about 200. More global allow rules
+      # than the allowlist has hosts means another preset, or rules added by hand.
+      allowed="$(global_allow_count)" || die "cannot read sbx policy ls; the network preset is unknown. Do not run agents."
+      if [ "$allowed" -gt "$hosts" ]; then
+        die "sbx already has a network preset with $allowed global allow rules (see: sbx policy ls), more than the kit's $hosts.
+That is \"balanced\" or \"allow-all\", or rules added by hand. The kit needs deny-all. Re-run as:
+  AGENT_RESET_POLICY=1 agentctl setup
+That removes ALL your existing sbx network rules on this Mac and stops running sandboxes."
+      fi
+      add_allows=0; [ "$allowed" -lt "$hosts" ] && add_allows=1
+    fi
     # Every sandbox: source control and model providers. Registries are added per run.
-    allow_hosts "$here/allowlist.txt"
+    [ "$add_allows" = 1 ] && allow_hosts "$here/allowlist.txt"
     if [ ! -s "$conf/app-id" ] || [ ! -s "$conf/key.pem" ]; then
       echo "Next: create your agent GitHub App and put its id and key in $conf (docs/setup.md)."
     fi

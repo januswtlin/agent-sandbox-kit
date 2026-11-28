@@ -112,13 +112,19 @@ AGENT_SANDBOX_KIT_VERSION=<sha> agentctl version
 
 每位開發者為自己的 agent 建立一個 GitHub App，例如 `alice-agent`。agent 之後以這個 App 的身分行動，而不是以你的身分。無論你自己的角色是什麼，App 的權限就是你授予的那些。它的 token 只有效一小時。commit 與留言會顯示是哪位開發者的 agent 做的。它不佔付費席位。[GitHub suggestions](suggestions/github-zh-TW.md) 對這些權限有更詳細的說明。
 
-在你的帳號中，前往 Settings、Developer settings、GitHub Apps、New GitHub App。然後：
+先決定 App 歸誰所有：
 
-- 以你自己命名，例如 `alice-agent`。
+- 若你的 agent 要處理的 repo 全都屬於同一個組織，就在組織底下建立（組織的 Settings、Developer settings、GitHub Apps；需要組織 owner 或 App manager），並在下方選擇「Only on this account」。這樣它就無法安裝到其他地方。
+- 若 repo 屬於你的個人帳號，或分屬不只一個帳號，就在你的個人帳號底下建立（你的 Settings、Developer settings、GitHub Apps），並在下方選擇「Any account」。「Any account」只表示它可以被安裝到別處；在有人安裝之前（步驟 5.2），它沒有安裝在任何地方。
+
+然後按 New GitHub App，並：
+
+- 以你自己命名，例如 `alice-agent`。App 名稱在整個 GitHub 上是唯一的，並與使用者及組織帳號共用同一個命名空間：「Name is reserved for the account @alice-agent」表示已有同名的帳號存在，你需要換一個名稱，例如 `alice-gh-agent`。
 - Homepage URL：任何你擁有的頁面，例如 App 自己的頁面。
+- Identifying and authorizing users：Callback URL 留空，保持勾選「Expire user authorization tokens」，「Request user authorization (OAuth) during installation」與「Enable Device Flow」不要勾。kit 從不透過 App 以使用者身分行動；這些選項只在有東西要求使用者透過它登入時才有意義。
 - 取消勾選 Webhook 的 Active。不訂閱任何事件。
 - Repository permissions：Contents: Read and write；Pull requests: Read and write；Issues: Read and write；Metadata: Read。其他都不要。尤其不要 Workflows、Administration、Commit statuses、Secrets 或 Variables。
-- Where can this GitHub App be installed：若 repo 屬於某個組織，選擇 Any account。限於「Only on this account」的 App 無法安裝到組織的 repo。另一種做法是在組織底下建立它，這需要組織 owner 或 App manager。
+- Where can this GitHub App be installed：依上面的選擇。限於「Only on this account」的 App 只能安裝在擁有它的帳號上。
 - 建立它，然後記下 App ID。
 - 在「Private keys」下產生一把 private key。會下載一個 `.pem` 檔案。
 
@@ -172,19 +178,23 @@ agentctl setup
 它依序會：
 
 1. 關閉 SSH agent forwarding（`sbx settings set ssh.agentForwardingEnabled false`）與共用的 skills store（`sbx settings set skills.defaultMode off`）。兩者都是整台機器的設定。
-2. 套用 `deny-all` 網路 preset（`sbx policy init deny-all`）。
-3. 重新啟動 sbx daemon。
-4. 為這台 Mac 上的每個 sandbox 允許 `sandbox/allowlist.txt` 中的主機：原始碼控管（GitHub）與模型供應商。套件 registry 不在那份清單中。
+2. 重新啟動 sbx daemon（`sbx daemon restart`），這些設定要在這之後才會生效。
+3. 套用 `deny-all` 網路 preset（`sbx --no-input policy init deny-all`）：全部封鎖，之後只放行 kit 允許的主機。若已經設定過 preset，sbx 無法告訴你是哪一個，所以 setup 會計算 `sbx policy ls` 中的全域 allow 規則數，只有在不超過 kit allowlist 的主機數時才繼續。
+4. 為這台 Mac 上的每個 sandbox 允許 `sandbox/allowlist.txt` 中的主機：原始碼控管（GitHub）與模型供應商。套件 registry 不在那份清單中。重新執行時，只有在規則數少於主機數時才會再加入。
 
 預期會看到這一行：`Done. Log in to your harnesses as the sbx documentation describes.` 若 App id 或 key 尚未就位，它還會印出一行指向步驟 5.1 的「Next:」。
 
-若 sbx 已經有網路 preset（例如 Docker 的「balanced」preset），步驟 2 會失敗並說明原因，因為 sbx 無法就地更改 preset。重設會**移除這台 Mac 上所有 sbx 的網路規則**，包括與這套 kit 無關的 sandbox 的規則。請先記下你仍需要的規則，然後：
+sbx 第一次執行時會要你選一個 preset。若選的是「balanced」或「allow-all」，或有手動加入的規則，步驟 3 會停下並顯示「sbx already has a network preset with N global allow rules」，且不新增任何規則。選了「balanced」之後，`sbx policy ls` 會顯示 `local-policy` 帶有約 200 條網路 allow 規則（sbx v0.54.1 是 195 條）。若選的是「Locked Down」，setup 會繼續。sbx 只設定一次 preset，無法就地更改。重設會**移除這台 Mac 上所有 sbx 的網路規則**，包括與這套 kit 無關的 sandbox 的規則，而且依 sbx 的文件會停止執行中的 sandbox。請先記下你仍需要的規則，然後：
 
 ```bash
 AGENT_RESET_POLICY=1 agentctl setup
 ```
 
-setup 會留下一個標記（`~/.local/state/agent-sandbox-kit/sbx-deny-all`），讓一般的重新執行略過步驟 2。這個標記只是方便用的：每次 sandbox 啟動都會探測真實的網路（見下文），所以被改動的 preset 無論如何都會被發現。
+重設以 `sbx --no-input policy reset --force` 執行，所以 sbx 不會詢問要用哪個 preset。若你自己用 `sbx policy reset` 重設，sbx 會詢問，而你的選擇會初始化 policy；請選 Locked Down，或改由 kit 重設。
+
+完成之後，`sbx policy ls` 應該顯示 `local-policy` 帶有與 `sandbox/allowlist.txt` 主機數相同的網路 allow 規則。尚未驗證：deny-all preset 一開始沒有任何全域 allow 規則、重新執行不會加入重複的規則，以及 sbx 接受不帶 port 的主機（它的範例寫成 `api.example.com:443`）。請把第一次與第二次 `agentctl setup` 之後 `sbx policy ls` 的輸出貼到 checklist（A30）。
+
+沒有標記，也沒有儲存的狀態：每次執行都會檢查 sbx 回報的內容，每次 sandbox 啟動也都會探測真實的網路（見下文）。
 
 allowlist 是整台機器的設定。這台 Mac 上的每個 sandbox，包括你用 `sbx` 手動建立的，都會得到其中的主機。
 
