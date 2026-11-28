@@ -178,23 +178,23 @@ agentctl setup
 In order, it:
 
 1. Turns off SSH agent forwarding (`sbx settings set ssh.agentForwardingEnabled false`) and the shared skills store (`sbx settings set skills.defaultMode off`). Both are machine-wide.
-2. Applies the `deny-all` network preset (`sbx --no-input policy init deny-all`): everything blocked, then only the hosts the kit allows.
-3. Restarts the sbx daemon (`sbx daemon restart`), which the settings of step 1 need before they take effect.
-4. Allows the hosts in `sandbox/allowlist.txt` for every sandbox on this Mac: source control (GitHub) and the model providers. Package registries are not in that list.
+2. Restarts the sbx daemon (`sbx daemon restart`), which those settings need before they take effect.
+3. Applies the `deny-all` network preset (`sbx --no-input policy init deny-all`): everything blocked, then only the hosts the kit allows. If a preset is already set, sbx cannot say which, so setup counts the global allow rules in `sbx policy ls` and goes on only if there are no more than the kit's allowlist has hosts.
+4. Allows the hosts in `sandbox/allowlist.txt` for every sandbox on this Mac: source control (GitHub) and the model providers. Package registries are not in that list. A re-run adds them only if fewer are there.
 
 Expect the line `Done. Log in to your harnesses as the sbx documentation describes.` If the App id or key is not in place yet, it also prints a "Next:" line pointing at step 5.1.
 
-If sbx already has a network preset, step 2 fails with "sbx already has a network preset" and adds no rule. sbx asks for a preset the first time it runs, and `sbx policy ls` shows `local-policy` with many allow rules (about 200 for "balanced") when one was chosen. sbx sets a preset once and cannot change it in place. Resetting **removes every sbx network rule on this Mac**, including rules for sandboxes unrelated to this kit, and stops running sandboxes. Write down any rules you still need, then:
+sbx asks for a preset the first time it runs. If "balanced" or "allow-all" was chosen, or rules were added by hand, step 3 stops with "sbx already has a network preset with N global allow rules" and adds no rule. After "balanced", `sbx policy ls` shows `local-policy` with about 200 network allow rules (195 with sbx v0.54.1). If "Locked Down" was chosen, setup goes on. sbx sets a preset once and cannot change it in place. Resetting **removes every sbx network rule on this Mac**, including rules for sandboxes unrelated to this kit, and by sbx's documentation stops running sandboxes. Write down any rules you still need, then:
 
 ```bash
 AGENT_RESET_POLICY=1 agentctl setup
 ```
 
-The reset runs as `sbx --no-input policy reset --force`, so sbx does not ask which preset to use. If you reset by hand with `sbx policy reset` and sbx asks, any choice it offers (Open, Balanced, Locked Down) initialises the policy and the kit's step 2 fails again; reset through the kit instead.
+The reset runs as `sbx --no-input policy reset --force`, so sbx does not ask which preset to use. If you reset by hand with `sbx policy reset`, sbx asks, and the choice initialises the policy; choose Locked Down, or reset through the kit instead.
 
-Afterwards `sbx policy ls` shows `local-policy` with only as many allow rules as `sandbox/allowlist.txt` has hosts, plus sbx's own filesystem rules.
+Afterwards `sbx policy ls` should show `local-policy` with as many network allow rules as `sandbox/allowlist.txt` has hosts. Not yet verified: that a deny-all preset starts with no global allow rule, that a re-run does not add duplicates, and that sbx accepts a host without a port (its examples write `api.example.com:443`). Paste the output of `sbx policy ls` after a first and a second `agentctl setup` into the checklist (A30).
 
-Setup leaves a marker (`~/.local/state/agent-sandbox-kit/sbx-deny-all`) so a plain re-run skips step 2. The marker is only a convenience: every sandbox start probes the real network (see below), so a changed preset is caught anyway.
+There is no marker or saved state: every run checks what sbx reports, and every sandbox start probes the real network (see below).
 
 The allowlist is machine-wide. Every sandbox on this Mac, including ones you make by hand with `sbx`, gets the hosts in it.
 

@@ -8,12 +8,20 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Logs every call; `ls` lists nothing; `exec` answers the network probes the way a
 # deny-all sandbox would (SBX_DIRECT: the answer to a probe around the proxy);
-# SBX_FAIL names one subcommand that fails; SBX_POLICY_SET: a preset is already set.
+# SBX_FAIL names one subcommand that fails (or `reset`); SBX_POLICY: a file holding the policy state.
 FAKE_SBX = r"""#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$SBX_LOG"
 [ "$1" = --no-input ] && shift
-if [ "$1 $2" = "policy init" ] && [ -n "${SBX_POLICY_SET:-}" ]; then
-  echo "error: global network policy is already initialized; reset it first to change it" >&2; exit 1
+# Policy state: SBX_POLICY (a file) holds the preset and the global allow count.
+if [ "$1" = policy ] && [ -n "${SBX_POLICY:-}" ]; then
+  preset=""; count=0; [ -s "$SBX_POLICY" ] && read -r preset count < "$SBX_POLICY"
+  case "$2" in
+    reset) [ "${SBX_FAIL:-}" = reset ] && exit 1; : > "$SBX_POLICY"; exit 0 ;;
+    init) if [ -n "$preset" ]; then echo "error: global network policy is already initialized; reset it first to change it" >&2; exit 1; fi
+          c=0; [ "$3" = balanced ] && c=195; echo "$3 $c" > "$SBX_POLICY"; exit 0 ;;
+    ls) [ -n "$preset" ] && printf 'POLICY SOURCE APPLIES TO SUMMARY\ndefault-deny-all local all network: deny\nlocal-policy local all network: %s allow; filesystem read: 1 allow\n' "$count"; exit 0 ;;
+    allow) case "$*" in *--sandbox*) ;; *) echo "$preset $((count + 1))" > "$SBX_POLICY" ;; esac; exit 0 ;;
+  esac
 fi
 case "$1" in
   ls) [ -n "${SBX_LIST:-}" ] && printf '%s\n' $SBX_LIST; exit 0 ;;
@@ -226,44 +234,82 @@ class SbxTests(unittest.TestCase):
             self.assertNotIn("create", self.verbs(calls), args)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class SetupTests(unittest.TestCase):
     """`agentctl setup` against a fake sbx: deny-all without a prompt, never a preset sbx picked."""
 
-    setUp = SbxTests.setUp
+    def setUp(self):
+        SbxTests.setUp(self)
+        self.policy = self.tmp / "policy"
+        self.policy.write_text("")
+        self.env["SBX_POLICY"] = str(self.policy)
+        self.hosts = sum(1 for l in (ROOT / "sandbox/allowlist.txt").read_text().splitlines()
+                         if l.split("#")[0].strip())
+
     agentctl = SbxTests.agentctl
 
-    def test_setup_initialises_deny_all_without_prompting_then_restarts_and_allows(self):
+    def preset(self, name, count):
+        self.policy.write_text(f"{name} {count}\n")
+
+    def global_allows(self, calls):
+        return [c for c in calls if c.startswith("policy allow network") and "--sandbox" not in c]
+
+    def test_setup_restarts_the_daemon_then_initialises_deny_all_without_prompting_then_allows(self):
         run, calls = self.agentctl("setup")
         self.assertEqual(run.returncode, 0, run.stderr)
-        init = calls.index("--no-input policy init deny-all")
+        settings = max(i for i, c in enumerate(calls) if c.startswith("settings"))
         restart = calls.index("daemon restart")
-        allows = [i for i, c in enumerate(calls) if c.startswith("policy allow network")]
-        self.assertTrue(allows)
-        self.assertLess(init, restart)
-        self.assertLess(restart, min(allows))
-        self.assertLess(max(i for i, c in enumerate(calls) if c.startswith("settings")), restart)
+        init = calls.index("--no-input policy init deny-all")
+        first_allow = calls.index(self.global_allows(calls)[0])
+        self.assertLess(settings, restart)
+        self.assertLess(restart, init)
+        self.assertLess(init, first_allow)
+        self.assertEqual(len(self.global_allows(calls)), self.hosts)
 
-    def test_an_existing_preset_stops_setup_before_any_rule_is_added(self):
-        run, calls = self.agentctl("setup", SBX_POLICY_SET="1")
+    def test_an_existing_balanced_preset_stops_setup_before_any_rule_is_added(self):
+        self.preset("balanced", 195)
+        run, calls = self.agentctl("setup")
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("AGENT_RESET_POLICY=1", run.stderr)
-        self.assertFalse(any(c.startswith("policy allow") for c in calls))
+        self.assertFalse(self.global_allows(calls))
         self.assertFalse(any("reset" in c for c in calls))
 
-    def test_a_reset_never_lets_sbx_ask_for_a_preset(self):
+    def test_a_reset_never_lets_sbx_ask_for_a_preset_and_ends_on_deny_all(self):
+        self.preset("balanced", 195)
         run, calls = self.agentctl("setup", AGENT_RESET_POLICY="1")
         self.assertEqual(run.returncode, 0, run.stderr)
-        reset = calls.index("--no-input policy reset --force")
-        self.assertLess(reset, calls.index("--no-input policy init deny-all"))
+        self.assertLess(calls.index("--no-input policy reset --force"), calls.index("--no-input policy init deny-all"))
+        self.assertEqual(self.policy.read_text().split(), ["deny-all", str(self.hosts)])
 
-    def test_a_second_setup_does_not_initialise_again(self):
+    def test_a_failed_reset_stops_setup_before_init_and_rules(self):
+        self.preset("balanced", 195)
+        run, calls = self.agentctl("setup", AGENT_RESET_POLICY="1", SBX_FAIL="reset")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("AGENT_RESET_POLICY=1", run.stderr)
+        self.assertFalse(any("policy init" in c for c in calls))
+        self.assertFalse(self.global_allows(calls))
+
+    def test_a_second_setup_accepts_the_kits_own_deny_all_and_adds_nothing_twice(self):
         self.agentctl("setup")
         self.log.unlink()
-        run, calls = self.agentctl("setup", SBX_POLICY_SET="1")
+        run, calls = self.agentctl("setup")
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertFalse(any("policy init" in c for c in calls))
+        self.assertFalse(self.global_allows(calls))
         self.assertIn("daemon restart", calls)
+
+    def test_a_preset_changed_after_a_good_setup_is_caught_on_the_next(self):
+        self.agentctl("setup")
+        self.preset("balanced", 195)
+        run, _ = self.agentctl("setup")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("195", run.stderr)
+
+    def test_a_deny_all_chosen_at_sbxs_own_prompt_is_accepted(self):
+        self.preset("deny-all", 0)
+        run, calls = self.agentctl("setup")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(len(self.global_allows(calls)), self.hosts)
+
+
+if __name__ == "__main__":
+    unittest.main()
