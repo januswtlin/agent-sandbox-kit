@@ -420,7 +420,7 @@ start() {
   repository
   local token="${5:-github}"
   # The helper is only for the token; without one, no App is needed.
-  [ "$token" = none ] || install_helper
+  if [ "$token" = none ]; then no_global_github_secret; else install_helper; fi
   timing "repository and helper"
   valid_harness "$1"; valid_label "$4"
   [ -f "$3" ] || die "no such settings file: $3"
@@ -437,12 +437,16 @@ start() {
   name="ag-$tag-$4-$1-$stamp"
   valid_name "$name"
   log="$log_dir/$4-$1-$stamp.log"
+  json_note sandbox "$name"; json_note log "$log"
   # This run's record, its own file. It gets the sandbox's name once that name is
   # known to be free; removal checks the name in it, never a file another run owns.
   record="$(mktemp "$log_dir/run.XXXXXX")"
   # shellcheck disable=SC2329  # run by the EXIT trap
   cleanup() {
-    local rc=$?
+    # Nothing may stop the removal halfway: a signal now would skip `sbx rm` and leave
+    # the sandbox, and its token helper, behind. What runs from here on inherits the
+    # ignored signals; the output copy bounds its own time and kills with SIGKILL.
+    trap '' INT TERM HUP
     if [ "$(head -n 1 "$record" 2>/dev/null)" = "$name" ]; then
       # Before removal: what the run left for the host (set by `run` once it started).
       [ "${collect_output:-0}" = 1 ] && { copy_output || true; }
@@ -458,7 +462,6 @@ start() {
     else
       rm -f "$record"
     fi
-    [ "${json_out:-0}" = 1 ] && { print_json "$rc" || true; }
     return 0
   }
   trap cleanup EXIT
@@ -496,46 +499,128 @@ prune_refs() {  # prune_refs NAME: remove refs/sandboxes/NAME/*; prints how many
 }
 
 # What a run hands back: /tmp/agentctl-output/ in the sandbox, copied to
-# $log_dir/LABEL-HARNESS-STAMP.out/ on the host. Data only, never run: it lands in a
-# fresh 0700 folder, anything but a regular file or a folder is removed, files are
-# made 0600. A failure warns and leaves the run's status alone. Sets $output_dir.
-OUTPUT_WARN_BYTES=$((50 * 1024 * 1024))
+# $log_dir/LABEL-HARNESS-STAMP.out/ on the host. Data only, never run. The sandbox
+# streams it as a tar archive (`sbx exec ... tar -cf -`), which the host reads with
+# a byte cap and a time limit and unpacks itself: regular files and folders only,
+# no absolute or `..` paths, into a fresh 0700 folder, files 0600. Anything else is
+# skipped with a warning. Over the cap, nothing is kept. A failure warns and leaves
+# the run's status alone.
+OUTPUT_MAX_BYTES=$((50 * 1024 * 1024))
 copy_output() {
-  output_dir=""
-  sbx exec "$name" -- test -d /tmp/agentctl-output >/dev/null 2>&1 || return 0
-  local dest="$log_dir/$label-$harness-$stamp.out" staging size
-  staging="$(mktemp -d "$log_dir/.out.XXXXXX")" || { echo "warning: could not copy the run's output: no folder for it" >&2; return 0; }
+  local dest="$log_dir/$label-$harness-$stamp.out" staging rc=0 limit="${AGENT_OUTPUT_TIMEOUT:-120}"
+  [[ "$limit" =~ ^[0-9]{1,4}$ ]] || limit=120
+  staging="$(mktemp -d "$log_dir/.out.XXXXXX")" || { echo "warning: the run's output was not copied: no folder for it" >&2; return 0; }
   chmod 700 "$staging"
-  # Seen with sbx only into the sandbox; the direction out of it is not verified.
-  if ! sbx cp "$name:/tmp/agentctl-output/." "$staging" >> "$log" 2>&1; then
-    rm -rf "$staging"
-    echo "warning: could not copy /tmp/agentctl-output/ out of sandbox $name (see $log)" >&2
-    return 0
-  fi
-  if ! size="$(python3 -I - "$staging" <<'PYOUT'
-import os, stat, sys
-root = sys.argv[1]
-os.chmod(root, 0o700)   # a copy may carry the source folder's mode onto it
-total = 0
-for top, dirs, files in os.walk(root):
-    for entry in dirs + files:
-        path = os.path.join(top, entry)
-        mode = os.lstat(path).st_mode
-        if stat.S_ISDIR(mode):
-            os.chmod(path, 0o700)
-        elif stat.S_ISREG(mode):
-            os.chmod(path, 0o600)
-            total += os.lstat(path).st_size
-        else:
-            os.unlink(path)
-            if entry in dirs:
-                dirs.remove(entry)
-            print(f"warning: removed {os.path.relpath(path, root)} from the run's output: not a regular file or folder", file=sys.stderr)
-print(total)
+  python3 -I - "$name" "$staging" "$limit" "$OUTPUT_MAX_BYTES" <<'PYOUT' || rc=$?
+import os, posixpath, select, subprocess, sys, tarfile, tempfile, time
+
+name, root, limit, cap = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+deadline = time.monotonic() + limit
+
+class Fail(Exception):
+    pass
+
+def stream(args, out, most):
+    """Run `sbx exec NAME -- ARGS`; copy at most MOST bytes of its stdout to OUT."""
+    p = subprocess.Popen(["sbx", "exec", name, "--", *args], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        got = 0
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise Fail(f"it took longer than {limit} s")
+            ready, _, _ = select.select([p.stdout], [], [], left)
+            if not ready:
+                continue
+            chunk = os.read(p.stdout.fileno(), 65536)
+            if not chunk:
+                break
+            got += len(chunk)
+            if got > most:
+                raise Fail(f"it is over {cap // 2**20} MB")
+            out.write(chunk)
+        return p.wait(timeout=max(deadline - time.monotonic(), 0.1))
+    except subprocess.TimeoutExpired:
+        raise Fail(f"it took longer than {limit} s")
+    finally:
+        if p.poll() is None:
+            p.kill()          # SIGKILL: the caller ignores TERM, and so would sbx
+            p.wait()
+        p.stdout.close()
+
+class Sink:
+    def __init__(self):
+        self.data = b""
+    def write(self, b):
+        self.data += b
+
+try:
+    if stream(["test", "-d", "/tmp/agentctl-output"], Sink(), 4096) != 0:
+        sys.exit(3)                                   # the run left nothing
+    du = Sink()
+    if stream(["du", "-sk", "/tmp/agentctl-output"], du, 4096) == 0:
+        # What the sandbox says is only a first look; the cap below is what holds.
+        words = du.data.split()
+        if words and words[0].isdigit() and int(words[0]) * 1024 > cap:
+            raise Fail(f"it is {int(words[0]) // 1024} MB in the sandbox, over {cap // 2**20} MB")
+    with tempfile.TemporaryFile(dir=os.path.dirname(root)) as archive:
+        # Room for the tar headers of many small files on top of the content cap.
+        if stream(["tar", "-C", "/tmp/agentctl-output", "-cf", "-", "."], archive, 2 * cap) != 0:
+            raise Fail("tar in the sandbox failed")
+        archive.seek(0)
+        try:
+            members = tarfile.open(fileobj=archive, mode="r:").getmembers()
+        except tarfile.TarError as e:
+            raise Fail(f"not a tar archive: {e}")
+        keep, total = [], 0
+        for m in members:
+            path = posixpath.normpath(m.name)
+            if path == ".":
+                continue
+            if path.startswith("/") or path == ".." or path.startswith("../"):
+                print(f"warning: skipped {m.name!r} in the run's output: it points outside the folder", file=sys.stderr)
+            elif not (m.isreg() or m.isdir()):
+                print(f"warning: skipped {path} in the run's output: not a regular file or folder", file=sys.stderr)
+            else:
+                total += m.size if m.isreg() else 0
+                if total > cap:
+                    raise Fail(f"it is over {cap // 2**20} MB")
+                keep.append((path, m))
+        # The same checks as tarfile's "data" filter and stricter (no links at all),
+        # done by hand so that any python3 applies them.
+        real_root = os.path.realpath(root)
+        for path, m in keep:
+            target = os.path.join(root, *path.split("/"))
+            parent = os.path.realpath(os.path.dirname(target))
+            if parent != real_root and not parent.startswith(real_root + os.sep):
+                raise Fail(f"{path} would land outside the folder")
+            os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+            if m.isdir():
+                os.makedirs(target, mode=0o700, exist_ok=True)
+                continue
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            with os.fdopen(fd, "wb") as out:
+                archive.seek(m.offset_data)     # an uncompressed archive: the content as is
+                left = m.size
+                while left:
+                    chunk = archive.read(min(left, 1 << 20))
+                    if not chunk:
+                        raise Fail(f"{path} is cut short")
+                    out.write(chunk)
+                    left -= len(chunk)
+        for top, dirs, files in os.walk(root):
+            for d in dirs:
+                os.chmod(os.path.join(top, d), 0o700)
+            for f in files:
+                os.chmod(os.path.join(top, f), 0o600)
+        os.chmod(root, 0o700)
+except (Fail, OSError) as e:
+    print(f"warning: the run's output was not copied: {e}", file=sys.stderr)
+    sys.exit(1)
 PYOUT
-  )"; then
+  if [ "$rc" -ne 0 ]; then
     rm -rf "$staging"
-    echo "warning: could not check the run's output; it was removed" >&2
     return 0
   fi
   if ! mv "$staging" "$dest"; then
@@ -543,22 +628,70 @@ PYOUT
     echo "warning: could not put the run's output at $dest" >&2
     return 0
   fi
-  output_dir="$dest"
+  json_note output "$dest"
   echo "output: $dest"
-  if [ "$size" -gt "$OUTPUT_WARN_BYTES" ]; then
-    echo "warning: the run's output is $((size / 1024 / 1024)) MB, over 50 MB: $dest" >&2
-  fi
   return 0
 }
 
-# --json: one line on the original stdout (fd 3), after the sandbox is removed.
-print_json() {  # print_json STATUS
-  python3 -I -c '
+# --json: the line is printed by json_wrapper, from what the run notes here.
+json_note() {  # json_note KEY VALUE
+  [ -n "${_AGENTCTL_JSON_RESULT:-}" ] || return 0
+  printf '%s=%s\n' "$1" "$2" >> "$_AGENTCTL_JSON_RESULT" || true
+}
+
+# `run --json`: the run itself goes on in a child whose stdout is this one's stderr,
+# so nothing it starts holds the caller's stdout open; this process keeps it, and
+# prints the one JSON line once the child has ended, however it ended: a refused
+# option or repository, a failed start, a signal. A signal is passed on to the child
+# and to what it is running in the foreground, so that its cleanup runs.
+json_wrapper() {
+  local result child status
+  result="$(mktemp)" || { echo '{"sandbox": null, "harness": null, "label": null, "token": null, "log": null, "output": null, "status": 1}'; exit 1; }
+  _AGENTCTL_JSON_RESULT="$result" bash "${BASH_SOURCE[0]}" run "$@" >&2 &
+  child=$!
+  # shellcheck disable=SC2329  # run by the traps
+  pass_on() {
+    local kids
+    kids="$(pgrep -P "$child" 2>/dev/null || true)"
+    kill -TERM "$child" 2>/dev/null || true
+    # shellcheck disable=SC2086  # a list of PIDs
+    [ -z "$kids" ] || kill -TERM $kids 2>/dev/null || true
+  }
+  trap pass_on INT TERM HUP
+  while :; do
+    if wait "$child"; then status=0; else status=$?; fi
+    # Above 128 may be a signal that interrupted the wait, not the child's status.
+    if [ "$status" -gt 128 ] && kill -0 "$child" 2>/dev/null; then continue; fi
+    break
+  done
+  trap '' INT TERM HUP
+  python3 -I - "$result" "$status" <<'PYJSON' || echo '{"sandbox": null, "harness": null, "label": null, "token": null, "log": null, "output": null, "status": 1}'
 import json, sys
-a = sys.argv[1:]
-print(json.dumps({"sandbox": a[0], "harness": a[1], "label": a[2], "token": a[3] == "github",
-                  "log": a[4], "output": a[5] or None, "status": int(a[6])}))' \
-    "$name" "$harness" "$label" "$token_mode" "$log" "${output_dir:-}" "$1" >&3
+notes = {}
+with open(sys.argv[1]) as f:
+    for line in f:
+        key, _, value = line.rstrip("\n").partition("=")
+        notes[key] = value
+token = notes.get("token")
+print(json.dumps({"sandbox": notes.get("sandbox"), "harness": notes.get("harness"), "label": notes.get("label"),
+                  "token": None if token is None else token == "github", "log": notes.get("log"),
+                  "output": notes.get("output"), "status": int(sys.argv[2])}))
+PYJSON
+  rm -f "$result"
+  exit "$status"
+}
+
+# --no-token is only true if no github secret reaches the sandbox from elsewhere:
+# sbx injects secrets at its proxy, so the sandbox's environment cannot show all of
+# them. Fails closed: a github line that names no sandbox of the kit's is taken to
+# apply to every sandbox. The format of `sbx secret ls` is not verified.
+no_global_github_secret() {
+  local listing
+  listing="$(sbx secret ls 2>&1)" || die "cannot list the sbx secrets (sbx secret ls); --no-token needs to see that no github secret applies to every sandbox."
+  if printf '%s\n' "$listing" | grep -iwE 'github' | grep -vqE '(^|[[:space:]])ag-[^[:space:]]+'; then
+    printf '%s\n' "$listing" | sed 's/^/  /' >&2
+    die "sbx lists a github secret that may apply to every sandbox (above), so a run with --no-token would still get a GitHub credential through the proxy. Remove it (sbx secret rm), or run without --no-token."
+  fi
 }
 
 copy_tools() {  # copy_tools NAME: the kit's tools, unpacked by the agent user at /tmp/agentctl
@@ -733,6 +866,9 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
     ;;
   run)
     shift
+    if [ -z "${_AGENTCTL_JSON_RESULT:-}" ]; then
+      for arg in "$@"; do [ "$arg" != --json ] || json_wrapper "$@"; done
+    fi
     harness="claude"; network="base"; settings="$here/claude-settings.json"; label=run; prompt=""; mode="shell"
     token_mode="github"; mcps=(); json=0
     while [ $# -gt 0 ]; do
@@ -750,7 +886,10 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
           prompt="$(cat -- "$prompt_file" && printf x)" || die "cannot read the prompt file: $prompt_file"
           prompt="${prompt%x}"; mode="prompt"; shift ;;
         --no-token) token_mode="none" ;;
-        --mcp) valid_mcp "${2:?--mcp needs a name}"; mcps+=("$2"); shift ;;
+        --mcp)
+          valid_mcp "${2:?--mcp needs a name}"
+          case " ${mcps[*]-} " in *" $2 "*) ;; *) mcps+=("$2") ;; esac   # each once
+          shift ;;
         --json) json=1 ;;
         --agent) [ "$mode" = shell ] || conflict; mode="agent" ;;
         -h|--help) usage_run ;;
@@ -758,12 +897,13 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
       esac
       shift
     done
+    json_note harness "$harness"; json_note label "$label"; json_note token "$token_mode"
     [ "$json" = 0 ] || [ "$mode" = prompt ] || die "--json needs --prompt or --prompt-file"
-    if [ "$json" = 1 ]; then
-      # Only the JSON line goes to stdout; everything else to stderr.
-      exec 3>&1 1>&2
-      json_out=1
-    fi
+    # A prompt that starts with - would be read by the harness as an option of its own
+    # (claude -p --dangerously-skip-permissions, say).
+    case "${prompt#"${prompt%%[![:space:]]*}"}" in
+      -*) die "a prompt may not start with -: the harness would read it as an option. Begin it with a word." ;;
+    esac
     start "$harness" "$network" "$settings" "$label" "$token_mode" ${mcps[@]+"${mcps[@]}"}
     collect_output=1
     case "$harness" in

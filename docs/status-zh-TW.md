@@ -48,9 +48,9 @@ Harness：
 `agentctl run` 的選項，在上述執行之後才加入，還沒在 Mac 上看過：
 
 - `--prompt-file FILE`。
-- `--no-token`：sandbox 裡是否真的完全沒有 `GH_TOKEN`，以及 sbx 會不會因為自己的原因設定一個（A32）。
+- `--no-token`：sandbox 裡是否真的完全沒有 `GH_TOKEN`、sbx 會不會因為自己的原因設定一個，以及 `sbx secret ls` 的格式；kit 讀取它，以便在有 `github` secret 對所有 sandbox 生效時拒絕 `--no-token`（A32）。
 - `--mcp NAME`：`sbx create` 是否接受 `--static-mcp NAME`，如同 Docker 對 `sbx run` 的記載。gateway 本身已看過可以搭配 `--static-mcp` 運作（第 1 節）。
-- 從 `/tmp/agentctl-output/` 交回的檔案：`sbx cp` 是否能用 `sbx cp NAME:/tmp/agentctl-output/. DEST` 從 sandbox 往外複製，以及它在過程中如何處理 symbolic link（A33）。複製到 Mac 之後，kit 會移除每一個不是一般檔案或資料夾的項目。
+- 從 `/tmp/agentctl-output/` 交回的檔案：`sbx exec` 是否原封不動地傳遞 `tar` 的二進位輸出（A33）。archive 由 kit 自己解開。sbx 能否從執行中的 sandbox 收回 secret，讓複製在沒有 token 的情況下進行，目前不知道；kit 沒有嘗試。
 - `--json`。
 - 在 tmux 裡讓互動式執行持續存活，以及 `tmux kill-session` 是否透過 kit 的 hangup 處理移除它的 sandbox（A35）。
 

@@ -48,9 +48,9 @@ Harnesses:
 `agentctl run` options, added after the runs above and not yet seen on a Mac:
 
 - `--prompt-file FILE`.
-- `--no-token`: that the sandbox then has no `GH_TOKEN` at all, and that sbx sets none for a reason of its own (A32).
+- `--no-token`: that the sandbox then has no `GH_TOKEN` at all, that sbx sets none for a reason of its own, and the format of `sbx secret ls`, which the kit reads to refuse `--no-token` while a `github` secret applies to every sandbox (A32).
 - `--mcp NAME`: that `sbx create` takes `--static-mcp NAME`, as Docker documents for `sbx run`. The gateway itself was seen working with `--static-mcp` (section 1).
-- Files handed back from `/tmp/agentctl-output/`: that `sbx cp` copies out of a sandbox with `sbx cp NAME:/tmp/agentctl-output/. DEST`, and what it does with symbolic links on the way (A33). The kit removes every entry that is not a regular file or a folder once the copy is on the Mac.
+- Files handed back from `/tmp/agentctl-output/`: that `sbx exec` passes the binary output of `tar` unchanged (A33). The kit unpacks the archive itself. Whether sbx can take a secret away from a running sandbox, so that the copy runs without the token, is not known; the kit does not try.
 - `--json`.
 - Keeping an interactive run alive in tmux, and that `tmux kill-session` removes its sandbox through the kit's hangup handling (A35).
 
