@@ -21,7 +21,7 @@ A third thing is not a goal: making the agent good. The kit limits what a bad ru
 
 **Least privilege, set outside the agent.** The token's permissions, the network allowlist and the deny-rule file live in the installed kit and on the host. Nothing in the repository an agent works on can widen them. The kit is installed by commit SHA, read-only, and runs with an isolated Python, so a branch cannot change which code runs on your Mac.
 
-**Say what is not covered.** Sections 8 and 9 list what is unverified and what the kit cannot do.
+**Say what is not covered.** Section 8 and [status.md](status.md) list what is unverified and what the kit cannot do.
 
 ## 3. Trust zones
 
@@ -127,31 +127,4 @@ If you use them:
 
 The checklist has a section for this.
 
-## 9. Not yet verified
-
-Only `agentctl setup` has run against real Docker Sandboxes so far (sbx v0.54.1 on a Mac, November 2026): a reset, the deny-all preset, the allowlist and a re-run behaved as [setup.md](setup.md) section 6 describes. Nothing else has run against real Docker Sandboxes, GitHub or a Mac. In particular:
-
-- The `sbx` commands and options (`create --clone`, `secret set --command --refresh`, `exec`, `cp`, `rm`) follow its documentation as read in November 2026. Names and behaviour may differ. `policy init deny-all`, `policy reset --force` and the global `--no-input` flag were confirmed against the help of sbx v0.54.1.
-- That the token helper is run by the proxy, that the placeholder is swapped on the way out, and that the real token never appears inside the VM.
-- That the deny-all preset blocks what the checks expect, and that the per-sandbox Ollama rule (`agentctl run ollama`) opens only the host's Ollama port, for that sandbox.
-- That the host's Ollama is reachable from the VM, and that Codex settings in `sandbox/codex-config.example.toml` are current.
-- The rulesets on real repositories, including that `main-merge` stops a merge from a push token, that the admin bypass works, and that the `tags` ruleset catches a tag named like a branch.
-- That GitHub gives a `read` token (pull requests write) no way to merge.
-- The doctor's macOS checks (Full Disk Access, Time Machine) on a real Mac.
-
-Run [checklist.md](checklist.md) and record the results. An item that fails is a defect in the kit or in your setup; do not rely on the control until it passes.
-
-## 10. Known limitations
-
-- The network probe cannot tell an origin's own 403 or 5xx from the proxy's refusal. A host that answers 403 for its own reasons looks blocked.
-- GitHub permissions are per repository, not per path. A token that can push can push any file in any branch it is allowed to.
-- A push token can merge a pull request through the API unless the `main-merge` ruleset, or an equivalent, is applied.
-- Cloud agent sessions are outside these controls (section 8).
-- Every allowed host is also a way out: github.com with a credential the agent brings, claude.ai, chatgpt.com. The probes cannot see that.
-- sbx matches network rules on the hostname a connection names (TLS SNI or HTTP Host). By its own documentation, a denied host that shares an address with an allowed host (a CDN, for example) can still be reached in some cases: when the proxy does not decrypt the connection, on later requests of a cleartext connection, and on connections that name no host. Treat the allowlist as covering every host behind the same addresses.
-- A branch the agent pushes runs any existing `on: push` workflow with the repository's secrets and `GITHUB_TOKEN`. Keep secrets in environments limited to the default branch, never as repository secrets reachable from push workflows.
-- The suggested rulesets protect only the default branch and tags. The agent can force-push or delete other branches, including a person's pull request branch. [suggestions/github.md](suggestions/github.md) describes a ruleset for this; the kit does not ship it.
-- The Claude Code deny rules are a convenience, not a control. They are easy to get around and the agent can rewrite the settings file inside the VM. Do not count them as a layer. They do not apply to Codex or Ollama.
-- The whole repository directory is visible to the sandbox. Do not keep secrets in it.
-- Data the agent sends to an allowed host leaves the Mac: the model providers see what the agent sees.
-- The kit protects one Mac from agents. It does not protect a repository from a person who reviews carelessly.
+What has been seen working on a real Mac, what is not verified yet, and the kit's known limitations are in [status.md](status.md).

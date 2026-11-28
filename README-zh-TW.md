@@ -52,15 +52,16 @@ agentctl setup
 
 | Document | Read it to |
 |---|---|
-| [docs/guideline-zh-TW.md](docs/guideline-zh-TW.md) | 了解設計：原則、信任區、每項控制能擋什麼、已知限制。 |
+| [docs/guideline-zh-TW.md](docs/guideline-zh-TW.md) | 了解設計：原則、信任區、每項控制能擋什麼。 |
 | [docs/setup-zh-TW.md](docs/setup-zh-TW.md) | 一步一步設定一台 Mac。 |
 | [docs/checklist-zh-TW.md](docs/checklist-zh-TW.md) | 自己嘗試突破邊界，並記錄結果。 |
 | [docs/suggestions/agents-md-zh-TW.md](docs/suggestions/agents-md-zh-TW.md) | 把規則複製到你自己專案的 `AGENTS.md`。 |
 | [docs/suggestions/github-zh-TW.md](docs/suggestions/github-zh-TW.md) | 設定 agent GitHub App 的權限與 repo 的 ruleset。 |
+| [docs/status-zh-TW.md](docs/status-zh-TW.md) | 查看已看到可以運作的部分、尚未驗證的部分、已知限制與預定的工作。 |
 
 ## 現況
 
-這裡的一切都沒有在真正的 Docker Sandboxes、GitHub 或 Mac 上執行過。`sbx` 指令依據 2026 年 11 月閱讀的文件撰寫。在你自己的機器上執行過 [docs/checklist-zh-TW.md](docs/checklist-zh-TW.md) 之前，請把每一項控制都視為未經證實。guideline 列出了尚未驗證的項目，以及 kit 做不到的事。
+安裝、`agentctl setup`、`agentctl run` 與 `agentctl check` 已經在一台裝有 Docker Sandboxes v0.54.1 的 Mac 上執行過（2026 年 11 月）：sandbox 的邊界、網路 allowlist 與 placeholder token 都依設計運作。token 在 GitHub 上能做什麼、ruleset、長時間的執行，以及大部分 harness 的路徑，都還沒驗證。細節在 [docs/status-zh-TW.md](docs/status-zh-TW.md)。在你自己的機器上執行過 [docs/checklist-zh-TW.md](docs/checklist-zh-TW.md) 之前，請把每一項控制都視為在那台機器上未經證實。
 
 ## 語言
 

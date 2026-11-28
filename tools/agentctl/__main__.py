@@ -76,7 +76,7 @@ def cmd_repo_name(args) -> int:
 
 # The documents of this repository that must exist in English and Traditional Chinese.
 REQUIRED_DOCS = ["README.md", "docs/guideline.md", "docs/setup.md", "docs/checklist.md",
-                 "docs/suggestions/agents-md.md", "docs/suggestions/github.md"]
+                 "docs/suggestions/agents-md.md", "docs/suggestions/github.md", "docs/status.md"]
 
 
 def cmd_docs_lint(args) -> int:

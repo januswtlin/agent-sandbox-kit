@@ -4,7 +4,7 @@
 
 This page sets up one Mac, step by step, in order. Do the steps in order: some fail if an earlier one is missing (`agentctl doctor` fails without `sbx`). For what the kit is and why, read the [README](../README.md) and the [guideline](guideline.md). When you are done, run the [checklist](checklist.md).
 
-Nothing in this kit has run on a real Mac, against real Docker Sandboxes or against real GitHub. The `sbx` commands follow its documentation as read in November 2026. Where a step says "expect", that is what the code intends, not what has been seen. If reality differs, believe reality, and write down the difference.
+Steps 3 to 6, and the first `agentctl run` and `agentctl check` of step 9, have been run on one Mac with Docker Sandboxes v0.54.1 (November 2026), and what they say to expect is what was seen there. Logging in (step 7) and `agentctl doctor` (step 8) have not been recorded yet. A note marked "Not verified" is a part nobody has tried yet; [status.md](status.md) lists them all. If your Mac behaves differently, believe your Mac, and write down the difference.
 
 ## 1. Requirements
 
