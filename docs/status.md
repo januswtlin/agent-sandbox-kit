@@ -17,22 +17,23 @@ On one Mac with Docker Sandboxes (sbx) v0.54.1, November 2026. One machine is no
 | The token in the sandbox | The sbx proxy runs the host helper. `GH_TOKEN` in the VM is a placeholder: it has the shape of a real token (`ghs_`, 40 characters), but it matches none of the tokens the helper handed out. |
 | The network | github.com answers through the proxy. example.com and registry.npmjs.org are refused through the proxy. A direct connection around the proxy, to example.com or 1.1.1.1, is cut during the TLS handshake. |
 | `agentctl check` | Every `doctor --inside` check passes: no private host folder, a read-only host repository, no SSH or cloud credentials, no forwarded SSH agent, a placeholder token, blocked egress. |
+| The token on GitHub (`agentctl github-check`) | On a throwaway public repository with the three rulesets active. The `write` token pushes a branch, so the proxy swaps the placeholder for the real token. It cannot push a workflow file, set a commit status, change a repository setting, list secrets, open or review a pull request, or see any other repository. The `read` token cannot push and can review a pull request. |
+| The rulesets (`agentctl github-check`) | `main` refuses a push to the default branch. `main-merge` refuses a merge through the API with the agent's push token (HTTP 405, rule violation): GitHub treats the App's token as a non-admin. `tags` refuses a pushed tag, a tag named like the default branch and the deletion of a tag, while the admin creates a tag. |
 | Start time | About 10.7 s to a ready sandbox, of which `sbx create` takes 6.4 to 7.5 s. `AGENT_TIMING=1` prints each step. |
 
-Checklist items run so far: A30, and the token half of A10 (by the comparison `agentctl check` makes; the search for private keys is not done yet).
+Checklist items run so far: A30; the token half of A10 (by the comparison `agentctl check` makes; the search for private keys is not done yet); C3, C5, C8 (as a setting change), C9, C10, C11, C12, C17, C20, and D1 and D3 to D7, by `agentctl github-check`. C21 behaved as the known gap: the push token force-pushed its own branch. D2 did not test the ruleset: GitHub refuses to delete the default branch on its own.
 
 ## 2. Not yet verified
 
 The token on GitHub:
 
-- That the placeholder is swapped for the real token on the way out: a `git push` or `gh` call from inside a sandbox that succeeds. Checklist section C.
-- What a `write` token can and cannot do, and what a `read` token (`--read-only`) can and cannot do, on a throwaway repository. Whether a `read` token, which holds pull requests write, can open a pull request; assume it can.
+- Whether a `read` token, which holds pull requests write, can open a pull request; assume it can.
 - That a run longer than an hour keeps a valid token, and whether the proxy's refresh keeps running while the Mac sleeps (C23).
 
 GitHub rulesets (checklist section D):
 
-- That `main-merge` stops a merge through the API with a push token, that the admin bypass works, and that `tags` catches a tag named like a branch.
-- Whether GitHub treats the App's token as a non-admin (D3).
+- The rules and bypass actors inside each ruleset: `agentctl github-check` only confirms that the three are active, and what they refuse.
+- That the `main` ruleset's rule against deleting the default branch works: GitHub refused the deletion before the ruleset was reached (D2).
 
 Harnesses:
 
@@ -56,7 +57,7 @@ Inferred from sbx's output, not confirmed:
 
 - The network probe cannot tell an origin's own 403 or 5xx from the proxy's refusal. A host that answers 403 for its own reasons looks blocked.
 - GitHub permissions are per repository, not per path. A token that can push can push any file in any branch it is allowed to.
-- A push token can merge a pull request through the API unless the `main-merge` ruleset, or an equivalent, is applied.
+- A push token can merge a pull request through the API unless the `main-merge` ruleset, or an equivalent, is applied. With it applied, GitHub refused such a merge (section 1).
 - Cloud agent sessions are outside these controls (section 8 of the [guideline](guideline.md)).
 - Every allowed host is also a way out: github.com with a credential the agent brings, claude.ai, chatgpt.com. The probes cannot see that.
 - The allowlist rules name hosts without a port, which most likely opens every TCP port on them (section 2). Narrowing them to port 443 is planned (section 4).
@@ -71,7 +72,6 @@ Inferred from sbx's output, not confirmed:
 
 ## 4. Planned
 
-- Run `agentctl github-check` on a throwaway repository. It is new and has only run against a fake sbx and a fake GitHub.
 - Narrow the allowlist rules to port 443. It needs one more `AGENT_RESET_POLICY=1 agentctl setup`.
 - Clear errors from the token helper: "the App is not installed on OWNER/REPO" for a 404 and "the App id or key is wrong" for a 401, instead of a traceback. `agentctl run` asks for a token on the host before it creates a sandbox, and passes `--show-error` to `sbx secret set`.
 - For tools that build on the kit:

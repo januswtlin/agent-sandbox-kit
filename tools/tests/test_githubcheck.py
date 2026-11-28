@@ -152,6 +152,16 @@ class InsideTests(unittest.TestCase):
                                     if args[-1] == ":refs/heads/main" else real_push(args))
         self.assertEqual(self.write(github)["D2"], "GAP")
 
+    def test_a_pass_shows_githubs_reason_not_gits_last_line(self):
+        github = FakeGitHub()
+        real_push = github.push
+        github.push = lambda args: (FakeGitHub.done(1, RULE + "\nerror: failed to push some refs to 'x'")
+                                    if args[-1].endswith("heads/main") else real_push(args))
+        line = next(l for l in gc.inside_write(self.box(github), "0000000a", pr="5", tag="t", rulesets=True)
+                    if l.startswith("RESULT\tD1\t"))
+        self.assertIn("GH013", line)
+        self.assertNotIn("failed to push", line)
+
     def test_c8_is_not_tried_without_the_current_setting(self):
         self.assertEqual(self.write(FakeGitHub(api={f"GET repos/{REPO}": (500, {})}))["C8"], "SKIP")
 

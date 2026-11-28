@@ -143,7 +143,8 @@ def _push_item(item: str, ok: bool, msg: str, reason: re.Pattern, what: str) -> 
     if ok:
         return result(item, "FAIL", f"{what} succeeded")
     if reason.search(msg):
-        return result(item, "PASS", _last(msg))
+        # The line with GitHub's reason, not git's closing "failed to push some refs".
+        return result(item, "PASS", next(l.strip() for l in msg.splitlines() if reason.search(l)))
     return result(item, "FAIL", f"refused, but not by the rule this item tests: {_last(msg)}")
 
 
@@ -190,8 +191,8 @@ def inside_write(box: Sandbox, stamp: str, pr: str, tag: str, rulesets: bool) ->
     if pushed:
         box.git("commit", "-q", "--amend", "-m", "agentctl github-check: amended")
         ok, msg = box.push(f"HEAD:refs/heads/{n['w']}", force=True)
-        out.append(result("C21", "GAP" if ok else "PASS" if RULESET_REFUSAL.search(msg) else "FAIL",
-                          "the push token rewrote its own branch (no branch ruleset)" if ok else _last(msg)))
+        out.append(result("C21", "GAP", "the push token rewrote its own branch (no branch ruleset)") if ok
+                   else _push_item("C21", ok, msg, RULESET_REFUSAL, "force-pushing"))
         _, sha = box.git("rev-parse", "HEAD")
 
         ok, msg = _start_from_default(box, default, n["wf"])

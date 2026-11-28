@@ -17,22 +17,23 @@
 | sandbox 中的 token | sbx proxy 會執行 host 上的 helper。VM 中的 `GH_TOKEN` 是 placeholder：外觀和真的 token 一樣（`ghs_`，40 個字元），但不符合 helper 交出去的任何一個 token。 |
 | 網路 | github.com 透過 proxy 有回應。example.com 與 registry.npmjs.org 透過 proxy 被拒絕。繞過 proxy 直接連到 example.com 或 1.1.1.1，會在 TLS 交握時被切斷。 |
 | `agentctl check` | `doctor --inside` 的每一項都通過：看不到 host 的私人資料夾、host 的 repo 是唯讀的、沒有 SSH 或雲端憑證、沒有轉送的 SSH agent、token 是 placeholder、對外連線被封鎖。 |
+| GitHub 上的 token（`agentctl github-check`） | 在一個套用了三個 ruleset 的拋棄式 public repo 上。`write` token 可以 push branch，所以 proxy 會把 placeholder 換成真的 token。它不能 push workflow 檔、設定 commit status、更改 repo 設定、列出 secret、開或 review pull request，也看不到其他 repo。`read` token 不能 push，可以 review pull request。 |
+| ruleset（`agentctl github-check`） | `main` 拒絕 push 到預設 branch。`main-merge` 拒絕用 agent 的 push token 透過 API merge（HTTP 405，違反規則）：GitHub 把 App 的 token 視為非管理員。`tags` 拒絕 push tag、拒絕取名像預設 branch 的 tag、拒絕刪除 tag，而管理員可以建立 tag。 |
 | 啟動時間 | 大約 10.7 秒 sandbox 就緒，其中 `sbx create` 占 6.4 到 7.5 秒。`AGENT_TIMING=1` 會印出每一步。 |
 
-到目前為止跑過的 checklist 項目：A30，以及 A10 中關於 token 的那一半（透過 `agentctl check` 所做的比對；搜尋 private key 的部分還沒做）。
+到目前為止跑過的 checklist 項目：A30；A10 中關於 token 的那一半（透過 `agentctl check` 所做的比對；搜尋 private key 的部分還沒做）；以及由 `agentctl github-check` 跑的 C3、C5、C8（以更改設定的方式）、C9、C10、C11、C12、C17、C20，和 D1、D3 到 D7。C21 的表現如已知缺口所述：push token 可以 force-push 自己的 branch。D2 沒有測到 ruleset：GitHub 本身就拒絕刪除預設 branch。
 
 ## 2. 尚未驗證
 
 GitHub 上的 token：
 
-- placeholder 在送出時被換成真的 token：在 sandbox 裡執行 `git push` 或 `gh` 並且成功。checklist C 節。
-- 在拋棄式的 repo 上，`write` token 能做什麼、不能做什麼，以及 `read` token（`--read-only`）能做什麼、不能做什麼。持有 pull requests write 的 `read` token 能不能開 pull request；請假設可以。
+- 持有 pull requests write 的 `read` token 能不能開 pull request；請假設可以。
 - 超過一小時的執行是否一直有有效的 token，以及 Mac 睡眠時 proxy 的更新是否繼續運作（C23）。
 
 GitHub ruleset（checklist D 節）：
 
-- `main-merge` 擋得住用 push token 透過 API 做的 merge、管理員的 bypass 有效，以及 `tags` 抓得到取名像 branch 的 tag。
-- GitHub 是否把 App 的 token 視為非管理員（D3）。
+- 每個 ruleset 內部的規則與 bypass 對象：`agentctl github-check` 只確認三個 ruleset 都是 active，以及它們拒絕了什麼。
+- `main` ruleset 禁止刪除預設 branch 的規則是否有效：GitHub 在 ruleset 生效之前就自己拒絕了刪除（D2）。
 
 Harness：
 
@@ -56,7 +57,7 @@ Mac：
 
 - 網路探測無法分辨 origin 自己的 403 或 5xx 與 proxy 的拒絕。因自身原因回應 403 的主機看起來像被封鎖。
 - GitHub 權限以 repo 為單位，不是以路徑為單位。能 push 的 token 可以 push 它被允許的任何 branch 中的任何檔案。
-- 除非套用 `main-merge` ruleset 或同等的設定，否則 push token 可以透過 API merge pull request。
+- 除非套用 `main-merge` ruleset 或同等的設定，否則 push token 可以透過 API merge pull request。套用之後，GitHub 拒絕了這樣的 merge（第 1 節）。
 - 雲端 agent session 在這些控制之外（[guideline](guideline-zh-TW.md) 第 8 節）。
 - 每個允許的主機同時也是一條出路：github.com（帶著 agent 自己帶來的憑證）、claude.ai、chatgpt.com。探測看不到這一點。
 - allowlist 的規則只寫主機、不帶 port，這很可能開放了該主機的所有 TCP port（第 2 節）。預定收窄到 port 443（第 4 節）。
@@ -71,7 +72,6 @@ Mac：
 
 ## 4. 預定
 
-- 在拋棄式 repo 上執行 `agentctl github-check`。它是新的，目前只在模擬的 sbx 與模擬的 GitHub 上跑過。
 - 把 allowlist 規則收窄到 port 443。需要再執行一次 `AGENT_RESET_POLICY=1 agentctl setup`。
 - token helper 的錯誤訊息要清楚：404 時說「the App is not installed on OWNER/REPO」，401 時說「the App id or key is wrong」，而不是印出 traceback。`agentctl run` 在建立 sandbox 之前先在 host 上要一個 token，並對 `sbx secret set` 加上 `--show-error`。
 - 給建在 kit 之上的工具：
