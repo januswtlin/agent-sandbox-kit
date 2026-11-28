@@ -52,15 +52,16 @@ Before this works you also need Docker Sandboxes and your own agent GitHub App. 
 
 | Document | Read it to |
 |---|---|
-| [docs/guideline.md](docs/guideline.md) | Understand the design: principles, trust zones, what each control stops, known limitations. |
+| [docs/guideline.md](docs/guideline.md) | Understand the design: principles, trust zones, what each control stops. |
 | [docs/setup.md](docs/setup.md) | Set up one Mac, step by step. |
 | [docs/checklist.md](docs/checklist.md) | Try to break the boundary yourself and record what happened. |
 | [docs/suggestions/agents-md.md](docs/suggestions/agents-md.md) | Copy rules into your own project's `AGENTS.md`. |
 | [docs/suggestions/github.md](docs/suggestions/github.md) | Set up the agent GitHub App's permissions and the repository rulesets. |
+| [docs/status.md](docs/status.md) | See what has been seen working, what is not verified yet, the known limitations and the planned work. |
 
 ## Status
 
-Nothing here has been run against real Docker Sandboxes, GitHub or a Mac. The `sbx` commands follow its documentation as read in November 2026. Treat every control as unproven until you have run [docs/checklist.md](docs/checklist.md) on your own machine. The guideline lists what is not yet verified and what the kit cannot do.
+Install, `agentctl setup`, `agentctl run` and `agentctl check` have run on one Mac with Docker Sandboxes v0.54.1 (November 2026): the sandbox boundary, the network allowlist and the placeholder token behaved as designed. What the token can do on GitHub, the rulesets, long runs and most harness paths are not verified yet. [docs/status.md](docs/status.md) has the details. Treat a control as unproven on your machine until you have run [docs/checklist.md](docs/checklist.md) there.
 
 ## Languages
 

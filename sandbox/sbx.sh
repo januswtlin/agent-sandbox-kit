@@ -38,8 +38,8 @@
 #   ~/.config/agent-app/app-id      (one line: the App ID)
 #   ~/.config/agent-app/key.pem     (chmod 600)
 #
-# NOT YET RUN on a real machine. The sbx commands follow the Docker Sandboxes
-# documentation as read in November 2026; run docs/checklist.md after setup.
+# Run on a Mac with sbx v0.54.1 (November 2026); docs/status.md says what has been
+# seen working and what not. Run docs/checklist.md after setup.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

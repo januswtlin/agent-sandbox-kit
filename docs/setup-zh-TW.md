@@ -4,7 +4,7 @@
 
 本頁一步一步、依序設定一台 Mac。請依序進行：若漏掉前面的步驟，後面有些步驟會失敗（沒有 `sbx` 時，`agentctl doctor` 會失敗）。想知道這套 kit 是什麼、為什麼這樣設計，請閱讀 [README](../README-zh-TW.md) 與 [guideline](guideline-zh-TW.md)。完成後，請執行 [checklist](checklist-zh-TW.md)。
 
-這套 kit 的任何部分都尚未在真實的 Mac、真實的 Docker Sandboxes 或真實的 GitHub 上執行過。`sbx` 指令依據 2026 年 11 月讀到的文件撰寫。步驟中寫「預期」之處，指的是程式碼的設計意圖，而不是實際看過的結果。若實際情況不同，請以實際情況為準，並記下差異。
+步驟 3 到 6，以及步驟 9 的第一次 `agentctl run` 與 `agentctl check`，已經在一台裝有 Docker Sandboxes v0.54.1 的 Mac 上執行過（2026 年 11 月），其中寫的「預期」就是在那台機器上看到的結果。登入（步驟 7）與 `agentctl doctor`（步驟 8）的結果還沒有記錄。標為「尚未驗證」的說明，是還沒有人試過的部分；[status-zh-TW.md](status-zh-TW.md) 列出了全部。若你的 Mac 表現不同，請以你的 Mac 為準，並記下差異。
 
 ## 1. 需求
 
