@@ -101,27 +101,28 @@ def private_host_paths(users_root: Path) -> list[str]:
 
 
 def github_token_check(environ) -> tuple[str, str, str]:
-    """Is the GitHub token in this environment the real one, or the proxy's placeholder?
+    """Is the GitHub token in this environment a real one, or the proxy's placeholder?
 
     sbx's placeholder has the shape of a real token (same prefix, same length), so the
-    value alone cannot tell. `agentctl check` passes in the SHA-256 of the token the
-    host issued for this run (AGENT_HOST_TOKEN_SHA256); a hash of a random token gives
-    nothing away. Equal means the real token is inside the sandbox.
+    value alone cannot tell. `agentctl check` passes in AGENT_ISSUED_TOKEN_SHA256: the
+    SHA-256 of every token the host's helper has handed the proxy for this repository.
+    A match means a real token is inside the sandbox.
     """
     names = [n for n in ("GH_TOKEN", "GITHUB_TOKEN") if environ.get(n)]
-    host = environ.get("AGENT_HOST_TOKEN_SHA256", "").strip().lower()
-    if host:
-        leaked = [n for n in names if hashlib.sha256(environ[n].encode()).hexdigest() == host]
+    issued = {h.lower() for h in environ.get("AGENT_ISSUED_TOKEN_SHA256", "").split()}
+    if issued:
+        leaked = [n for n in names if hashlib.sha256(environ[n].encode()).hexdigest() in issued]
         if leaked:
-            return ("github token", FAIL, f"{', '.join(leaked)} is the real token the host issued for this run: "
+            return ("github token", FAIL, f"{', '.join(leaked)} is a real token the host handed the proxy: "
                     "the proxy did not keep it out of the sandbox")
         if names:
-            return ("github token", OK, f"{', '.join(names)} is a placeholder, not the token the host issued")
+            return ("github token", OK, f"{', '.join(names)} is a placeholder: none of the {len(issued)} "
+                    "token(s) the host handed the proxy")
         return ("github token", OK, "no GitHub token in the environment")
     real = [n for n in names if looks_like_real_github_token(environ[n])]
     if real:
         return ("github token", WARN, f"{', '.join(real)} has the shape of a GitHub token. sbx's placeholder has "
-                "that shape too; only `agentctl check`, which compares it with the host's token, can tell")
+                "that shape too; only `agentctl check`, which compares it with the tokens the host issued, can tell")
     return ("github token", OK, "no real GitHub token in the environment")
 
 

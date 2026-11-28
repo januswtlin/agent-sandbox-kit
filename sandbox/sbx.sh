@@ -130,7 +130,7 @@ here="\$(cd "\$(dirname "\$0")" && pwd)"
 IFS= read -r repo < "\$here/repository"
 cd /
 export AGENT_APP_ID="\$(cat "$conf/app-id")" AGENT_APP_KEY="$conf/key.pem"
-exec "$py" -I "$kit/tools/run.py" app-token --repo "\$repo" --profile $scope --min-valid-minutes $TOKEN_MIN_VALID_MINUTES
+exec "$py" -I "$kit/tools/run.py" app-token --repo "\$repo" --profile $scope --min-valid-minutes $TOKEN_MIN_VALID_MINUTES --record "\$here/issued-$scope.sha256"
 EOF
     chmod 700 "$helper-$scope.new"
     mv -f "$helper-$scope.new" "$helper-$scope"
@@ -495,14 +495,12 @@ PYBUNDLE
     fi
     rm -f "$bundle"
     status=0
-    # The SHA-256 of the token the host issued for this run (the helper returns the
-    # one it cached when the proxy first asked), so the sandbox can tell the real
-    # token from the proxy's look-alike placeholder. Empty if it cannot be had.
-    host_sha="$("$helper-read" 2>/dev/null | python3 -I -c 'import hashlib, sys
-t = sys.stdin.read().strip()
-print(hashlib.sha256(t.encode()).hexdigest() if t else "")')" || host_sha=""
-    [ -n "$host_sha" ] || echo "note: could not get the host's token; the github token check cannot compare" >&2
-    sbx exec "$name" -- env AGENT_HOST_TOKEN_SHA256="$host_sha" sh -c 'mkdir -p /tmp/agentctl && tar -xf /tmp/agentctl-tools.tar -C /tmp/agentctl && python3 -I /tmp/agentctl/tools/run.py doctor --inside' || status=$?
+    # The SHA-256 of every token the helper has handed the proxy (it records each
+    # one), so the sandbox can tell the real token from the proxy's look-alike
+    # placeholder. Never the tokens themselves.
+    issued="$(tr '\n' ' ' < "$helper_dir/issued-read.sha256" 2>/dev/null || true)"
+    [ -n "$issued" ] || echo "note: the helper has recorded no token yet; the github token check cannot compare" >&2
+    sbx exec "$name" -- env AGENT_ISSUED_TOKEN_SHA256="$issued" sh -c 'mkdir -p /tmp/agentctl && tar -xf /tmp/agentctl-tools.tar -C /tmp/agentctl && python3 -I /tmp/agentctl/tools/run.py doctor --inside' || status=$?
     exit "$status"
     ;;
   *)

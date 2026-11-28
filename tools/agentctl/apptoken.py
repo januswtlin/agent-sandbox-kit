@@ -136,3 +136,25 @@ def installation_token(app_id: str, key_path: str | Path, repo: str, now: float 
                    encoding="utf-8")
     os.replace(tmp, CACHE)
     return granted["token"]
+
+
+def record_issued(path: str | Path, token: str, keep: int = 500) -> None:
+    """Append the SHA-256 of a token handed to the proxy, so a check can later tell
+    whether a token seen inside a sandbox is one of them. A hash of a random token
+    reveals nothing about it. Keeps the last `keep` distinct hashes."""
+    path = Path(path)
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    old = path.read_text().split() if path.exists() else []
+    if digest in old:
+        return
+    lines = (old + [digest])[-keep:]
+    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as out:
+        out.write("\n".join(lines) + "\n")
+    os.replace(tmp, path)
+
+
+def issued_hashes(path: str | Path) -> list[str]:
+    path = Path(path)
+    return path.read_text().split() if path.exists() else []

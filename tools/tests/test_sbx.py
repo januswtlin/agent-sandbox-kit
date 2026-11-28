@@ -265,12 +265,22 @@ class CheckTests(unittest.TestCase):
         mode = int(modes.read_text().split()[-1], 8)
         self.assertTrue(mode & 0o004, oct(mode))
 
-    def test_check_hands_the_sandbox_the_hash_of_the_hosts_token_never_the_token(self):
+    def test_check_hands_the_sandbox_the_recorded_hashes_never_a_token(self):
+        # What the helper would have recorded when the proxy asked it for tokens.
+        self.agentctl("check")   # writes the helper and its directory
+        record = next((self.tmp / "state").rglob("github-token-read")).parent / "issued-read.sha256"
+        hashes = ["a" * 64, "b" * 64]
+        record.write_text("\n".join(hashes) + "\n")
+        self.log.unlink()
         run, calls = self.agentctl("check")
         self.assertEqual(run.returncode, 0, run.stderr)
         doctor = next(c for c in calls if c.startswith("exec ") and "doctor --inside" in c)
-        self.assertIn("env AGENT_HOST_TOKEN_SHA256=", doctor)
-        self.assertNotIn("ghs_", doctor)
+        self.assertIn("env AGENT_ISSUED_TOKEN_SHA256=" + " ".join(hashes), doctor)
+
+    def test_the_helper_records_each_token_it_hands_out(self):
+        self.agentctl("check")
+        helper = next((self.tmp / "state").rglob("github-token-read")).read_text()
+        self.assertIn('--record "$here/issued-read.sha256"', helper)
 
     def test_a_read_only_installed_kit_still_gives_a_bundle_the_agent_can_unpack(self):
         # As install.sh leaves it: directories 0555, files 0444.
