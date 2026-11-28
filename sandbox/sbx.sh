@@ -325,7 +325,12 @@ create() {  # create NAME HARNESS SCOPE NETWORK SETTINGS_FILE RECORD
   # shellcheck disable=SC2329  # run by the EXIT trap
   stop_background() {
     local pid
-    for pid in $secret_pid $settings_pid; do kill "$pid" 2>/dev/null || true; done
+    # The settings job is a subshell: stop the sbx command it is running too (its
+    # child, by parent PID, never by a name pattern), then the subshell itself.
+    for pid in $secret_pid $settings_pid; do
+      pkill -P "$pid" 2>/dev/null || true
+      kill "$pid" 2>/dev/null || true
+    done
     wait 2>/dev/null || true
   }
   trap stop_background EXIT
