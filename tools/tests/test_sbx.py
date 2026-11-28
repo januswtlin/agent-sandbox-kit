@@ -173,6 +173,16 @@ class SbxTests(unittest.TestCase):
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn(message, run.stderr)
 
+    def test_a_failed_token_or_settings_step_still_stops_the_start(self):
+        for verb, message in (("secret", "no GitHub token"), ("cp", "Claude Code settings")):
+            with self.subTest(verb=verb):
+                run, calls = self.agentctl("run", "--prompt", "x", SBX_FAIL=verb)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(message, run.stderr)
+                self.assertNotIn("run", self.verbs(calls))   # the agent never started
+                self.assertEqual(self.verbs(calls)[-1], "rm")
+                self.log.unlink()
+
     def test_with_build_network_the_registry_is_not_expected_to_be_blocked(self):
         _, calls = self.agentctl("run", "--build-network", "--prompt", "x")
         probe = next(c for c in calls if "agentctl-probe" in c)
@@ -183,7 +193,7 @@ class SbxTests(unittest.TestCase):
         self.assertNotIn("timing:", run.stderr)
         run, _ = self.agentctl("run", "--prompt", "x", AGENT_TIMING="1")
         self.assertEqual(run.returncode, 0, run.stderr)
-        for step in ("sbx create", "network probes", "sandbox ready"):
+        for step in ("sbx create", "network probes", "secret set", "sandbox ready"):
             self.assertIn(step, run.stderr)
 
     def test_by_default_a_run_opens_a_shell_in_the_sandbox_and_removes_it_afterwards(self):

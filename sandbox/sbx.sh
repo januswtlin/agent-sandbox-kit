@@ -311,20 +311,30 @@ create() {  # create NAME HARNESS SCOPE NETWORK SETTINGS_FILE RECORD
   timing "checks before create"
   (cd "$project" && sbx create --clone --name "$1" "$2" .)
   timing "sbx create"
+  # Three things that do not depend on each other run at once: the token, the
+  # harness settings, and the network rules followed by the probes (the probes must
+  # see the rules this sandbox gets). Each background step is waited for and its
+  # failure stops the start, as it did when they ran one after another.
+  local secret_pid settings_pid=""
   # The real token never enters the VM: the proxy asks the helper when it needs one.
-  sbx secret set github --sandbox "$1" --command "$helper-$3" --refresh "${TOKEN_REFRESH_MINUTES}m"
-  timing "sbx secret set (runs the token helper)"
+  sbx secret set github --sandbox "$1" --command "$helper-$3" --refresh "${TOKEN_REFRESH_MINUTES}m" &
+  secret_pid=$!
+  # Deny rules for the harness: a second, soft layer under the token and the network.
+  if [ "$2" = "claude" ]; then
+    { sbx exec "$1" -- mkdir -p /home/agent/.claude && sbx cp "$5" "$1:/home/agent/.claude/settings.json"; } &
+    settings_pid=$!
+  fi
   if [ "$4" = "build" ]; then allow_hosts "$here/allowlist-build.txt" --sandbox "$1"; fi
   # Ollama on the host, for this sandbox only.
   if [ "$2" = "ollama" ]; then sbx policy allow network --sandbox "$1" localhost:11434; fi
-  # Deny rules for the harness: a second, soft layer under the token and the network.
-  if [ "$2" = "claude" ]; then
-    sbx exec "$1" -- mkdir -p /home/agent/.claude
-    sbx cp "$5" "$1:/home/agent/.claude/settings.json"
-  fi
-  timing "rules and settings"
   verify_network "$1" "$4"
-  timing "network probes"
+  timing "rules and network probes"
+  wait "$secret_pid" || die "sbx secret set failed for sandbox $1; it has no GitHub token."
+  timing "sbx secret set (runs the token helper)"
+  if [ -n "$settings_pid" ]; then
+    wait "$settings_pid" || die "could not copy the Claude Code settings into sandbox $1."
+  fi
+  timing "harness settings"
   echo "sandbox $1: token=$3 network=$4"
 }
 
