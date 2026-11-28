@@ -61,8 +61,7 @@ def cmd_app_token(args) -> int:
     if not apptoken.valid_repo(args.repo):
         print(f"not a repository name: {args.repo!r}", file=sys.stderr)
         return 1
-    token = apptoken.installation_token(app_id, key, args.repo, profile=args.profile,
-                                        permissions=profiles.TOKEN_PERMISSIONS[args.profile],
+    token = apptoken.installation_token(app_id, key, args.repo, permissions=profiles.TOKEN_PERMISSIONS,
                                         min_valid=args.min_valid_minutes * 60)
     if args.record:
         apptoken.record_issued(args.record, token)
@@ -105,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("github-check-inside", help=argparse.SUPPRESS)   # run by `github-check` in a sandbox
-    p.add_argument("--phase", choices=["write", "read", "long"], required=True)
+    p.add_argument("--phase", choices=["agent", "long"], required=True)
     p.add_argument("--minutes", type=int, default=70)
     p.add_argument("--repo", required=True)
     p.add_argument("--stamp", required=True)
@@ -142,8 +141,6 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--min-valid-minutes", type=int, default=5, choices=range(1, 59), metavar="1-58",
                    help="reuse a cached token only if it stays valid this much longer (default 5)")
     p.add_argument("--record", metavar="FILE", help="append the SHA-256 of the token printed to FILE")
-    p.add_argument("--profile", choices=sorted(profiles.TOKEN_PERMISSIONS), default="write",
-                   help="write (push branches) or read (cannot push)")
     p.set_defaults(func=cmd_app_token)
 
     p = sub.add_parser("repo-name", help="print owner/name for a GitHub remote URL")

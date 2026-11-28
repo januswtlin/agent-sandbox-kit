@@ -101,13 +101,12 @@ def _fresh(cached: dict, repo: str, app_id: str, now: float, margin: float = 300
 
 
 def installation_token(app_id: str, key_path: str | Path, repo: str, now: float | None = None,
-                       profile: str = "write", permissions: dict[str, str] | None = None,
+                       permissions: dict[str, str] | None = None,
                        min_valid: float = 300) -> str:
     """Return a token for the App's installation on `repo`, reusing a cached one only while it
     stays valid for at least `min_valid` seconds more.
 
-    `permissions` narrows the token below what the App itself holds; `profile`
-    names that set. A caller that holds on to the token until it next asks (the sbx
+    `permissions` narrows the token below what the App itself holds. A caller that holds on to the token until it next asks (the sbx
     proxy, which asks every --refresh interval) must set `min_valid` above that
     interval: a cached token with less left would expire before the next request.
     It must also stay below GitHub's 60-minute token lifetime, or a cached token is

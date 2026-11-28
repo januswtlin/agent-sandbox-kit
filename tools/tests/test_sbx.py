@@ -93,6 +93,11 @@ class SbxTests(unittest.TestCase):
     def verbs(self, calls):
         return [c.split()[0] for c in calls]
 
+    @staticmethod
+    def helpers(calls):
+        """The helper each `sbx secret set` points the proxy at."""
+        return [c.split("--command ")[1].split()[0] for c in calls if c.startswith("secret")]
+
     def test_an_unattended_run_gets_a_fresh_sandbox_that_is_removed_afterwards(self):
         run, calls = self.agentctl("run", "--prompt", "do it")
         self.assertEqual(run.returncode, 0, run.stderr)
@@ -100,7 +105,7 @@ class SbxTests(unittest.TestCase):
         self.assertLess(verbs.index("create"), verbs.index("run"))
         self.assertEqual(verbs[-2:], ["run", "rm"])
         self.assertIn("--clone", next(c for c in calls if c.startswith("create")))
-        self.assertTrue(any("github-token-write" in c for c in calls if c.startswith("secret")))
+        self.assertEqual([Path(h).name for h in self.helpers(calls)], ["github-token"])
         self.assertTrue(any(c.endswith("-- -p do it") for c in calls if c.startswith("run")))
         self.assertFalse(list((self.tmp / "state").rglob("*.created")))
 
@@ -119,9 +124,24 @@ class SbxTests(unittest.TestCase):
         names = [c.split("--name ")[1].split()[0] for c in calls if c.startswith("create")]
         self.assertEqual(len(set(names)), 2)
 
-    def test_read_only_gets_the_read_token_and_build_network_the_registries(self):
-        _, calls = self.agentctl("run", "codex", "--read-only", "--build-network", "--prompt", "look")
-        self.assertTrue(any("github-token-read" in c for c in calls if c.startswith("secret")))
+    def test_read_only_is_refused_before_anything_is_created(self):
+        run, calls = self.agentctl("run", "--read-only", "--prompt", "look")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("one profile", run.stderr)
+        self.assertEqual(len(run.stderr.strip().splitlines()), 1, run.stderr)
+        self.assertNotIn("create", self.verbs(calls))
+
+    def test_only_one_helper_is_written_and_it_names_no_profile(self):
+        _, calls = self.agentctl("run", "--prompt", "x")
+        helper_dir = Path(self.helpers(calls)[0]).parent
+        self.assertEqual(sorted(p.name for p in helper_dir.glob("github-token*")), ["github-token"])
+        text = (helper_dir / "github-token").read_text()
+        self.assertNotIn("--profile", text)
+        self.assertIn('--record "$here/issued.sha256"', text)
+
+    def test_build_network_adds_the_registries(self):
+        _, calls = self.agentctl("run", "codex", "--build-network", "--prompt", "look")
+        self.assertEqual([Path(h).name for h in self.helpers(calls)], ["github-token"])
         self.assertTrue(any("registry.npmjs.org" in c and "--sandbox" in c for c in calls if c.startswith("policy")))
         self.assertTrue(any(c.endswith("-- exec look") for c in calls if c.startswith("run")))
         self.assertFalse(any(c.startswith("cp") for c in calls))  # deny rules are for Claude Code only
@@ -339,7 +359,8 @@ class SbxTests(unittest.TestCase):
         run, calls = self.agentctl("check")
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertTrue(any("doctor --inside" in c for c in calls if c.startswith("exec")))
-        self.assertTrue(any("github-token-read" in c for c in calls if c.startswith("secret")))
+        # The same token as a run: there is only one.
+        self.assertEqual([Path(h).name for h in self.helpers(calls)], ["github-token"])
         self.assertEqual(self.verbs(calls)[-1], "rm")
 
     def test_bad_options_are_refused_before_anything_is_created(self):
@@ -367,7 +388,7 @@ class CheckTests(unittest.TestCase):
     def test_check_hands_the_sandbox_the_recorded_hashes_never_a_token(self):
         # What the helper would have recorded when the proxy asked it for tokens.
         self.agentctl("check")   # writes the helper and its directory
-        record = next((self.tmp / "state").rglob("github-token-read")).parent / "issued-read.sha256"
+        record = next((self.tmp / "state").rglob("github-token")).parent / "issued.sha256"
         hashes = ["a" * 64, "b" * 64]
         record.write_text("\n".join(hashes) + "\n")
         self.log.unlink()
@@ -380,8 +401,8 @@ class CheckTests(unittest.TestCase):
 
     def test_the_helper_records_each_token_it_hands_out(self):
         self.agentctl("check")
-        helper = next((self.tmp / "state").rglob("github-token-read")).read_text()
-        self.assertIn('--record "$here/issued-read.sha256"', helper)
+        helper = next((self.tmp / "state").rglob("github-token")).read_text()
+        self.assertIn('--record "$here/issued.sha256"', helper)
 
     def test_a_read_only_installed_kit_still_gives_a_bundle_the_agent_can_unpack(self):
         # As install.sh leaves it: directories 0555, files 0444.
@@ -460,17 +481,15 @@ class GithubCheckTests(unittest.TestCase):
         self.assertFalse(self.gh_calls())
         self.assertFalse(self.log.exists())
 
-    def test_it_tries_the_write_token_then_the_read_token_and_cleans_up(self):
+    def test_it_tries_the_agent_token_in_one_sandbox_and_cleans_up(self):
         run, calls = self.agentctl("github-check", "o/r", AGENT_GITHUB_CHECK_YES="1")
-        secrets = [c for c in calls if c.startswith("secret")]
-        self.assertEqual(len(secrets), 2)
-        self.assertIn("github-token-write", secrets[0])
-        self.assertIn("github-token-read", secrets[1])
+        self.assertEqual([Path(h).name for h in SbxTests.helpers(calls)], ["github-token"])
         inside = [c for c in calls if "github-check-inside" in c]
-        self.assertEqual([("--phase write" in c, "--phase read" in c) for c in inside], [(True, False), (False, True)])
+        self.assertEqual(len(inside), 1)
+        self.assertIn("--phase agent", inside[0])
         self.assertIn("--pr 12", inside[0])
         self.assertIn("--rulesets yes", inside[0])
-        self.assertEqual(sum(c.startswith("rm --force") for c in calls), 2)   # both sandboxes removed
+        self.assertEqual(sum(c.startswith("rm --force") for c in calls), 1)   # the sandbox removed
         gh = self.gh_calls()
         self.assertTrue(any("pulls/12 --method PATCH" in c for c in gh))   # the pull request closed
         self.assertTrue(any("--method DELETE" in c for c in gh))
@@ -480,11 +499,9 @@ class GithubCheckTests(unittest.TestCase):
 
 
 class GithubCheckLongTests(GithubCheckTests):
-    def test_the_long_run_uses_one_write_sandbox_and_prepares_nothing(self):
+    def test_the_long_run_uses_one_sandbox_and_prepares_nothing(self):
         run, calls = self.agentctl("github-check", "o/r", "--long", "1", AGENT_GITHUB_CHECK_YES="1")
-        secrets = [c for c in calls if c.startswith("secret")]
-        self.assertEqual(len(secrets), 1)
-        self.assertIn("github-token-write", secrets[0])
+        self.assertEqual([Path(h).name for h in SbxTests.helpers(calls)], ["github-token"])
         inside = [c for c in calls if "github-check-inside" in c]
         self.assertEqual(len(inside), 1)
         self.assertIn("--phase long", inside[0])
@@ -505,7 +522,7 @@ class GithubCheckLongTests(GithubCheckTests):
 
     test_it_refuses_a_repository_other_than_the_one_named = None
     test_without_the_repository_typed_back_nothing_is_changed = None
-    test_it_tries_the_write_token_then_the_read_token_and_cleans_up = None
+    test_it_tries_the_agent_token_in_one_sandbox_and_cleans_up = None
 
 
 class GithubCheckCleanupTests(GithubCheckTests):
@@ -520,7 +537,7 @@ class GithubCheckCleanupTests(GithubCheckTests):
     # The inherited tests run once in the parent class.
     test_it_refuses_a_repository_other_than_the_one_named = None
     test_without_the_repository_typed_back_nothing_is_changed = None
-    test_it_tries_the_write_token_then_the_read_token_and_cleans_up = None
+    test_it_tries_the_agent_token_in_one_sandbox_and_cleans_up = None
 
 
 class SetupTests(unittest.TestCase):
