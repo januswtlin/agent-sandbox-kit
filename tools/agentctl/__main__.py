@@ -3,7 +3,8 @@
     agentctl setup                  once per Mac: lock Docker Sandboxes down, install the token helper
     agentctl run [HARNESS] ...      a fresh sandbox for the repository you are in, removed afterwards
     agentctl check [HARNESS]        a fresh sandbox that checks its own boundary, removed afterwards
-    agentctl github-check OWNER/REPO   what the token can do on GitHub, on a throwaway repository
+    agentctl github-check OWNER/REPO [--long [MINUTES]]
+                                    what the tokens can do on GitHub, on a throwaway repository
     agentctl clean                  remove sandboxes earlier runs of this repository left behind
     agentctl doctor                 check this Mac's hygiene
     agentctl app-token              print a short-lived token of your agent GitHub App

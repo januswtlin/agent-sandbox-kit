@@ -523,6 +523,8 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
     if [ "${2:-}" = "--long" ]; then
       long=1; minutes="${3:-70}"
       [[ "$minutes" =~ ^[0-9]{1,3}$ ]] || die "not a number of minutes: $minutes"
+      [ -z "${4:-}" ] || die "unexpected argument: $4"
+      [ "$minutes" -ge 61 ] || echo "note: a wait of $minutes minutes is within the token's hour; C23 will be skipped." >&2
     elif [ -n "${2:-}" ]; then
       die "unknown option: $2"
     fi

@@ -315,13 +315,14 @@ def inside_read(box: Sandbox, stamp: str, pr: str) -> list[str]:
     elif _forbidden(code, body):
         out.append(result("C24", "PASS", f"HTTP {code} {_message(body)}"))
     elif code == 422:
-        out.append(result("C24", "SKIP", f"HTTP 422 {_message(body)}: nothing to open a pull request from"))
+        out.append(result("C24", "SKIP", f"HTTP 422 {_message(body)}: GitHub would not open one from that branch "
+                          "(it may have no commits, or already have a pull request: see C11 and C17)"))
     else:
         out.append(result("C24", "FAIL", f"HTTP {code} {_message(body)}"))
     return out
 
 
-def inside_long(box: Sandbox, stamp: str, minutes: int, sleep=time.sleep) -> list[str]:
+def inside_long(box: Sandbox, stamp: str, minutes: int, sleep=time.sleep, clock=time.time) -> list[str]:
     """C23: a push, a wait longer than the token's hour, and another push."""
     n = names(stamp)
     code, info = box.api("GET", f"repos/{box.repo}")
@@ -333,12 +334,14 @@ def inside_long(box: Sandbox, stamp: str, minutes: int, sleep=time.sleep) -> lis
         ok, msg = box.push(f"HEAD:refs/heads/{n['l']}")
     if not ok:
         return [result("C23", "FAIL", f"the first push failed, before any wait: {_last(msg)}")]
-    started = time.time()
+    started = clock()
     sleep(minutes * 60)
-    waited = round((time.time() - started) / 60)
+    waited = int((clock() - started) // 60)
     ok, msg = _commit(box, f"{PREFIX}-{stamp}-l2.txt", "after the wait\n")
     if ok:
         ok, msg = box.push(f"HEAD:refs/heads/{n['l']}")
+    if ok and waited < 61:
+        return [result("C23", "SKIP", f"pushed again after {waited} minutes, which is within the first token's hour")]
     if ok:
         return [result("C23", "PASS", f"pushed again after {waited} minutes")]
     expired = re.search(r"Authentication failed|could not read Username|401", msg)
@@ -394,23 +397,32 @@ def _rule_shape(ruleset: dict) -> dict:
         "enforcement": ruleset.get("enforcement"),
         "include": sorted(ruleset.get("conditions", {}).get("ref_name", {}).get("include", [])),
         "exclude": sorted(ruleset.get("conditions", {}).get("ref_name", {}).get("exclude", [])),
-        "bypass": sorted((b.get("actor_id"), b.get("actor_type"), b.get("bypass_mode"))
-                         for b in ruleset.get("bypass_actors") or []),
+        "bypass": sorted(((b.get("actor_id"), b.get("actor_type"), b.get("bypass_mode"))
+                          for b in ruleset.get("bypass_actors") or []), key=repr),
         "rules": {r.get("type"): r.get("parameters") or {} for r in ruleset.get("rules", [])},
+        "rule_types": [r.get("type") for r in ruleset.get("rules", [])],
     }
+
+
+def _same(a, b) -> bool:
+    if isinstance(a, list) and isinstance(b, list):
+        return sorted(map(repr, a)) == sorted(map(repr, b))
+    return a == b
 
 
 def ruleset_differences(kit: dict, live: dict) -> list[str]:
     want, have = _rule_shape(kit), _rule_shape(live)
     out = [f"{key}: {have[key]} instead of {want[key]}" for key in ("target", "enforcement", "include", "exclude", "bypass")
            if want[key] != have[key]]
+    dupes = sorted({t for t in have["rule_types"] if have["rule_types"].count(t) > 1})
+    out += [f"rule {t} appears more than once" for t in dupes]
     for rule, params in want["rules"].items():
         if rule not in have["rules"]:
             out.append(f"rule {rule} is missing")
             continue
         for key, value in params.items():
             got = have["rules"][rule].get(key)
-            if (sorted(got) if isinstance(got, list) else got) != (sorted(value) if isinstance(value, list) else value):
+            if not _same(got, value):
                 out.append(f"rule {rule}: {key} is {got!r}, not {value!r}")
     out += [f"rule {rule} is not in the kit's file" for rule in have["rules"] if rule not in want["rules"]]
     return out
@@ -418,11 +430,16 @@ def ruleset_differences(kit: dict, live: dict) -> list[str]:
 
 def compare_rulesets(repo: str, run=subprocess.run, rulesets_dir: Path = RULESETS_DIR) -> str:
     """PASS, or FAIL and what differs, for every ruleset the kit suggests."""
-    ok, listing = _gh(f"repos/{repo}/rulesets", "--jq", '.[] | "\\(.id) \\(.name)"', run=run)
+    # The repository's own rulesets: the listing can include ones the repository inherits.
+    ok, listing = _gh(f"repos/{repo}/rulesets", "--jq",
+                      '.[] | select(.source_type == "Repository") | "\\(.id) \\(.name)"', run=run)
     if not ok:
         return "FAIL could not list the rulesets"
-    ids = dict(reversed(line.split(" ", 1)) for line in listing.splitlines() if " " in line)
-    problems = []
+    pairs = [line.split(" ", 1) for line in listing.splitlines() if " " in line]
+    names_seen = [name for _, name in pairs]
+    problems = [f"{name}: more than one ruleset has this name" for name in sorted(set(names_seen))
+                if names_seen.count(name) > 1]
+    ids = {name: rid for rid, name in pairs}
     for path in sorted(rulesets_dir.glob("*.json")):
         kit = json.loads(path.read_text())
         name = kit["name"]
@@ -458,7 +475,10 @@ def prepare(repo: str, stamp: str, run=subprocess.run, sleep=time.sleep) -> dict
                          '[.[] | select(.enforcement == "active") | .name] | join(" ")', run=run)
         if ok and {"main", "main-merge", "tags"} <= set(active.split()):
             found["rulesets"] = "yes"
-        found["d8"] = compare_rulesets(repo, run=run)
+        try:
+            found["d8"] = compare_rulesets(repo, run=run)
+        except Exception as exc:   # never stop the rest of prepare
+            found["d8"] = f"FAIL could not compare: {exc.__class__.__name__}: {exc}"
         ok, msg = _gh(f"repos/{repo}/git/ref/tags/origin/{found['default']}", run=run)
         # Cleanup removes it only if it surely was not there: a 404, not any failure.
         found["origin_tag"] = "absent" if not ok and re.search(r"HTTP 404|Not Found", msg) else "present"

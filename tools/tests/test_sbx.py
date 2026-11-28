@@ -495,11 +495,13 @@ class GithubCheckLongTests(GithubCheckTests):
         self.assertIn("C23", run.stdout)
         self.assertNotIn("C11", run.stdout)
 
-    def test_a_bad_number_of_minutes_is_refused_before_anything_happens(self):
-        run, calls = self.agentctl("github-check", "o/r", "--long", "soon", AGENT_GITHUB_CHECK_YES="1")
-        self.assertNotEqual(run.returncode, 0)
-        self.assertFalse(calls)
-        self.assertFalse(self.gh_calls())
+    def test_a_bad_number_of_minutes_or_an_extra_argument_is_refused_before_anything_happens(self):
+        for args in (("--long", "soon"), ("--long", "70", "junk"), ("--longer",)):
+            with self.subTest(args=args):
+                run, calls = self.agentctl("github-check", "o/r", *args, AGENT_GITHUB_CHECK_YES="1")
+                self.assertNotEqual(run.returncode, 0)
+                self.assertFalse(calls)
+                self.assertFalse(self.gh_calls())
 
     test_it_refuses_a_repository_other_than_the_one_named = None
     test_without_the_repository_typed_back_nothing_is_changed = None

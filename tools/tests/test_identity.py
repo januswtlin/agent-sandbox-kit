@@ -184,10 +184,15 @@ class SandboxCheckTests(unittest.TestCase):
 
     def test_another_port_on_an_allowed_host_warns_and_on_any_other_host_fails(self):
         from agentctl import doctor
-        open_to = lambda hosts: (lambda host, port: (host in hosts, "connected" if host in hosts else "timeout"))
-        self.assertEqual([r[1] for r in doctor.port_checks(open_to(set()))], [doctor.OK, doctor.OK])
-        self.assertEqual([r[1] for r in doctor.port_checks(open_to({"github.com"}))], [doctor.WARN, doctor.OK])
-        self.assertEqual(doctor.port_checks(open_to({"github.com", "example.com"}))[1][1], doctor.FAIL)
+        def states(github, example):
+            return [r[1] for r in doctor.port_checks(lambda host, port: (github if host == "github.com" else example, "x"))]
+        self.assertEqual(states("refused", "refused"), [doctor.OK, doctor.OK])
+        self.assertEqual(states("banner", "refused"), [doctor.WARN, doctor.OK])
+        self.assertEqual(states("banner", "banner")[1], doctor.FAIL)
+        # A name that does not resolve tests nothing; a connection with no SSH banner
+        # (a proxy taking it) is not the host: neither is an OK nor a failure.
+        self.assertEqual(states("unresolved", "unresolved"), [doctor.WARN, doctor.WARN])
+        self.assertEqual(states("accepted", "accepted"), [doctor.WARN, doctor.WARN])
 
     def test_the_copy_probe_reports_the_mode_it_found(self):
         from agentctl import doctor

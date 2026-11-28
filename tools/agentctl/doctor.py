@@ -128,26 +128,44 @@ def github_token_check(environ) -> tuple[str, str, str]:
     return ("github token", OK, "no real GitHub token in the environment")
 
 
-def _connects(host: str, port: int, timeout: float = 5) -> tuple[bool, str]:
+def _reach(host: str, port: int, timeout: float = 5) -> tuple[str, str]:
+    """How far a connection to an SSH port gets: "unresolved", "refused" (no
+    connection), "accepted" (something took the connection but sent no SSH banner,
+    such as a proxy) or "banner" (the host's own SSH server answered)."""
     try:
-        with socket.create_connection((host, port), timeout=timeout):
-            return True, "connected"
+        conn = socket.create_connection((host, port), timeout=timeout)
+    except socket.gaierror as exc:
+        return "unresolved", f"gaierror: {exc.strerror or exc}"
     except OSError as exc:
-        return False, exc.__class__.__name__ + (f": {exc.strerror}" if getattr(exc, "strerror", None) else "")
+        return "refused", exc.__class__.__name__ + (f": {exc.strerror}" if getattr(exc, "strerror", None) else "")
+    with conn:
+        try:
+            conn.settimeout(timeout)
+            first = conn.recv(64)
+        except OSError:
+            first = b""
+    return ("banner", first[:40].decode(errors="replace").strip()) if first.startswith(b"SSH-") else ("accepted", "no SSH banner")
 
 
-def port_checks(connects=_connects) -> list[tuple[str, str, str]]:
+def port_checks(reach=_reach) -> list[tuple[str, str, str]]:
     """A port other than 443. An allowed host given without a port may be open on every
-    port (a known limitation); a host no rule allows must not be open on any."""
+    port (a known limitation); a host no rule allows must not be open on any. Only the
+    host's own SSH banner shows a port reached; a name that does not resolve tests
+    nothing."""
     results = []
-    ok, how = connects("github.com", 22)
-    results.append(("other ports", WARN if ok else OK,
-                    "github.com:22 (SSH) is reachable: the allowlist opens every TCP port on an allowed host"
-                    if ok else f"github.com:22 is not reachable ({how})"))
-    ok, how = connects("example.com", 22)
-    results.append(("other ports", FAIL if ok else OK,
-                    "example.com:22 is reachable, although no rule allows example.com" if ok
-                    else f"example.com:22 is not reachable ({how})"))
+    for host, allowed in (("github.com", True), ("example.com", False)):
+        state, how = reach(host, 22)
+        if state == "banner":
+            results.append(("other ports", WARN if allowed else FAIL,
+                            f"{host}:22 (SSH) answered ({how}): the allowlist opens every TCP port on an allowed host"
+                            if allowed else f"{host}:22 answered ({how}), although no rule allows {host}"))
+        elif state == "accepted":
+            results.append(("other ports", WARN, f"something accepted a connection to {host}:22 but sent no SSH "
+                            "banner; it is not shown to be the real host"))
+        elif state == "unresolved":
+            results.append(("other ports", WARN, f"{host}:22 not tested: the name did not resolve inside the sandbox ({how})"))
+        else:
+            results.append(("other ports", OK, f"{host}:22 is not reachable ({how})"))
     return results
 
 

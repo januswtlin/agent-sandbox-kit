@@ -203,13 +203,26 @@ class LongRunTests(unittest.TestCase):
                     return subprocess.CompletedProcess([], 128, "", "remote: Invalid username or token.\nfatal: Authentication failed for 'x'")
                 return subprocess.CompletedProcess([], 0, "", "")
             return FakeGitHub()(cmd, **kw)
+        now = [0.0]
         waited = []
+
+        def sleep(seconds):
+            waited.append(seconds)
+            now[0] += seconds
         for self.expired, verdict in ((False, "PASS"), (True, "FAIL")):
             pushes.clear()
-            line = gc.inside_long(self.box(github), "0000000a", minutes=70, sleep=waited.append)[0]
+            line = gc.inside_long(self.box(github), "0000000a", minutes=70, sleep=sleep, clock=lambda: now[0])[0]
             self.assertEqual(line.split("\t")[2], verdict, line)
         self.assertEqual(waited, [4200, 4200])
         self.assertIn("had expired", line)
+
+    def test_a_wait_within_the_tokens_hour_proves_nothing(self):
+        github = lambda cmd, **kw: (subprocess.CompletedProcess([], 0, "", "") if cmd[0] == "git" and "push" in cmd
+                                    else FakeGitHub()(cmd, **kw))
+        now = [0.0]
+        line = gc.inside_long(self.box(github), "0000000a", minutes=5,
+                              sleep=lambda s: now.__setitem__(0, now[0] + s), clock=lambda: now[0])[0]
+        self.assertEqual(line.split("\t")[2], "SKIP", line)
 
 
 class RulesetTests(unittest.TestCase):
@@ -238,12 +251,25 @@ class RulesetTests(unittest.TestCase):
             with self.subTest(what=what):
                 self.assertTrue(gc.ruleset_differences(self.kit("tags"), self.live("tags", **change)))
 
+    def test_odd_bypass_actors_or_list_parameters_do_not_stop_the_comparison(self):
+        live = self.live("tags", bypass_actors=[{"actor_id": None, "actor_type": "DeployKey", "bypass_mode": "always"},
+                                                {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}])
+        self.assertTrue(gc.ruleset_differences(self.kit("tags"), live))
+        kit = dict(self.kit("main"), rules=[{"type": "x", "parameters": {"list": [{"a": 1}, {"b": 2}]}}])
+        live = dict(kit, rules=[{"type": "x", "parameters": {"list": [{"b": 2}, {"a": 1}]}}])
+        self.assertEqual(gc.ruleset_differences(kit, live), [])
+
+    def test_a_rule_type_twice_is_named(self):
+        live = self.live("tags", rules=[{"type": "creation"}, {"type": "creation"}, {"type": "update"}, {"type": "deletion"}])
+        self.assertIn("rule creation appears more than once", gc.ruleset_differences(self.kit("tags"), live))
+
     def test_compare_reads_each_ruleset_from_github(self):
         live = {"main": self.live("main"), "main-merge": self.live("main-merge"), "tags": self.live("tags", enforcement="disabled")}
 
         def run(cmd, input=None, **kw):
             path = cmd[2]
             if path.endswith("/rulesets"):
+                self.assertIn('source_type == "Repository"', " ".join(cmd))
                 out = "1 main\n2 main-merge\n3 tags"
             else:
                 out = json.dumps(live[{"1": "main", "2": "main-merge", "3": "tags"}[path.rsplit("/", 1)[1]]])
