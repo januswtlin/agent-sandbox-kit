@@ -3,7 +3,7 @@
 # through `agentctl`, from inside the git repository the agent should work on.
 #
 #   agentctl setup     once per Mac: lock sbx down
-#   agentctl run [HARNESS] [--agent | --prompt TEXT] [--read-only] [--build-network] [--settings FILE] [--label NAME]
+#   agentctl run [HARNESS] [--agent | --prompt TEXT] [--build-network] [--settings FILE] [--label NAME]
 #                      a fresh sandbox for the repository you are in, removed when it
 #                      ends: a shell in it by default, the agent itself with --agent,
 #                      or the agent unattended on one prompt with --prompt
@@ -26,9 +26,9 @@
 #     probed from inside it on every start.
 #   - no GitHub credential inside the VM: the sbx proxy on the host swaps a
 #     placeholder for a one-hour token of YOUR agent GitHub App, which a helper on
-#     the host mints on demand, for this repository only, with the permissions of
-#     --read-only or the default (push branches, no pull requests). The App's
-#     private key never leaves the host.
+#     the host mints on demand, for this repository only, with one fixed set of
+#     permissions (push branches, open and comment on pull requests, issues). The
+#     App's private key never leaves the host.
 #   - SSH agent forwarding and the shared skills store are turned off.
 #
 # Nothing from the repository is executed on the host by this script: the code it
@@ -110,11 +110,11 @@ repository() {
   tag="$(printf '%s' "$repo_name" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9\n' '-' | cut -c1-8 | sed 's/-*$//')-$(short_hash "$(printf '%s' "$full" | tr '[:upper:]' '[:lower:]')")"
   # One folder per owner and per name: two repositories never share a helper or logs.
   helper_dir="$state/helpers/$owner/$repo_name"
-  helper="$helper_dir/github-token"   # followed by -write or -read
+  helper="$helper_dir/github-token"
   log_dir="$state/logs/$owner/$repo_name"
 }
 
-# One helper per repository and permission set; the sbx proxy runs it on the host
+# One helper per repository; the sbx proxy runs it on the host
 # when the sandbox needs a GitHub token. Rewritten on every run, so it always points
 # at the kit that is running. The repository's name reaches it as data, in a file
 # next to it, never as script text: the name comes from the repository's own
@@ -125,27 +125,27 @@ install_helper() {
     die "Put your agent App's id in $conf/app-id and its private key in $conf/key.pem first (docs/setup.md)."
   fi
   chmod 600 "$conf/key.pem"
-  local py scope
+  local py
   py="$(command -v python3)" || die "python3 not found"
   case "$kit$conf$py" in *[\"\$\`\\]*) die "a path contains a quote, \$, \` or \\: $kit $conf $py" ;; esac
   mkdir -p "$helper_dir"
   printf '%s\n' "$full" > "$helper_dir/repository.new"
   mv -f "$helper_dir/repository.new" "$helper_dir/repository"
-  for scope in write read; do
-    cat > "$helper-$scope.new" <<EOF
+  cat > "$helper.new" <<EOF
 #!/usr/bin/env bash
-# Prints a one-hour "$scope" token of the agent GitHub App for the repository named in
+# Prints a one-hour token of the agent GitHub App for the repository named in
 # ./repository. Run by the sbx proxy on the host.
 set -euo pipefail
 here="\$(cd "\$(dirname "\$0")" && pwd)"
 IFS= read -r repo < "\$here/repository"
 cd /
 export AGENT_APP_ID="\$(cat "$conf/app-id")" AGENT_APP_KEY="$conf/key.pem"
-exec "$py" -I "$kit/tools/run.py" app-token --repo "\$repo" --profile $scope --min-valid-minutes $TOKEN_MIN_VALID_MINUTES --record "\$here/issued-$scope.sha256"
+exec "$py" -I "$kit/tools/run.py" app-token --repo "\$repo" --min-valid-minutes $TOKEN_MIN_VALID_MINUTES --record "\$here/issued.sha256"
 EOF
-    chmod 700 "$helper-$scope.new"
-    mv -f "$helper-$scope.new" "$helper-$scope"
-  done
+  chmod 700 "$helper.new"
+  mv -f "$helper.new" "$helper"
+  # Older versions had a helper per profile; nothing points at those any more.
+  rm -f "$helper-write" "$helper-read" "$helper_dir/issued-write.sha256" "$helper_dir/issued-read.sha256"
 }
 
 no_secrets_in_tree() {
@@ -290,11 +290,11 @@ global_allow_count() {  # network allow rules that apply to all sandboxes, per `
 daemon_ready() {  # the daemon answers again after a restart or reset
   local _
   # `sbx ls`, not `policy ls`: right after a reset there is no policy to list.
-  for _ in $(seq 1 30); do sbx ls >/dev/null 2>&1 && return 0; sleep 1; done
+  for _ in $(seq 1 "${AGENT_DAEMON_WAIT:-30}"); do sbx ls >/dev/null 2>&1 && return 0; sleep 1; done
   return 1
 }
 
-create() {  # create NAME HARNESS SCOPE NETWORK SETTINGS_FILE RECORD
+create() {  # create NAME HARNESS NETWORK SETTINGS_FILE RECORD
   # Run as a process of its own (`sbx.sh _create`), never as `( create ... ) || ...`:
   # bash ignores errexit inside a command whose status is tested, so a failed
   # `sbx create` or `sbx secret set` would not stop it. RECORD gets the sandbox's
@@ -307,7 +307,7 @@ create() {  # create NAME HARNESS SCOPE NETWORK SETTINGS_FILE RECORD
   if sbx ls 2>/dev/null | grep -qw -- "$1"; then
     echo "sandbox $1 already exists. Remove it first: sbx rm --force $1" >&2; exit 3
   fi
-  printf '%s\n' "$1" > "$6"
+  printf '%s\n' "$1" > "$5"
   timing "checks before create"
   (cd "$project" && sbx create --clone --name "$1" "$2" .)
   timing "sbx create"
@@ -317,7 +317,7 @@ create() {  # create NAME HARNESS SCOPE NETWORK SETTINGS_FILE RECORD
   # for and its failure stops the start, as when they ran one after another; if the
   # start stops early, they are stopped first, so nothing works on a sandbox that is
   # being removed.
-  if [ "$4" = "build" ]; then allow_hosts "$here/allowlist-build.txt" --sandbox "$1"; fi
+  if [ "$3" = "build" ]; then allow_hosts "$here/allowlist-build.txt" --sandbox "$1"; fi
   # Ollama on the host, for this sandbox only.
   if [ "$2" = "ollama" ]; then sbx policy allow network --sandbox "$1" localhost:11434; fi
   timing "network rules"
@@ -339,14 +339,14 @@ create() {  # create NAME HARNESS SCOPE NETWORK SETTINGS_FILE RECORD
   }
   trap stop_background EXIT
   # The real token never enters the VM: the proxy asks the helper when it needs one.
-  sbx secret set github --sandbox "$1" --command "$helper-$3" --refresh "${TOKEN_REFRESH_MINUTES}m" &
+  sbx secret set github --sandbox "$1" --command "$helper" --refresh "${TOKEN_REFRESH_MINUTES}m" &
   secret_pid=$!
   # Deny rules for the harness: a second, soft layer under the token and the network.
   if [ "$2" = "claude" ]; then
-    { sbx exec "$1" -- mkdir -p /home/agent/.claude && sbx cp "$5" "$1:/home/agent/.claude/settings.json"; } &
+    { sbx exec "$1" -- mkdir -p /home/agent/.claude && sbx cp "$4" "$1:/home/agent/.claude/settings.json"; } &
     settings_pid=$!
   fi
-  verify_network "$1" "$4"
+  verify_network "$1" "$3"
   timing "network probes"
   wait "$secret_pid" || { secret_pid=""; die "sbx secret set failed for sandbox $1; it has no GitHub token."; }
   secret_pid=""
@@ -357,7 +357,7 @@ create() {  # create NAME HARNESS SCOPE NETWORK SETTINGS_FILE RECORD
   fi
   timing "harness settings"
   trap - EXIT
-  echo "sandbox $1: token=$3 network=$4"
+  echo "sandbox $1: network=$3"
 }
 
 conflict() {
@@ -382,7 +382,7 @@ leftovers() {
   return 0
 }
 
-# start HARNESS SCOPE NETWORK SETTINGS LABEL: create a sandbox for this run and
+# start HARNESS NETWORK SETTINGS LABEL: create a sandbox for this run and
 # arrange its removal however the run ends. Sets $name and $log.
 start() {
   need_sbx
@@ -390,8 +390,8 @@ start() {
   repository
   install_helper
   timing "repository and helper"
-  valid_harness "$1"; valid_label "$5"
-  [ -f "$4" ] || die "no such settings file: $4"
+  valid_harness "$1"; valid_label "$4"
+  [ -f "$3" ] || die "no such settings file: $3"
   mkdir -p "$log_dir"
   local left
   left="$(leftovers)"
@@ -402,9 +402,9 @@ start() {
   fi
   # Unique per invocation: 48 random bits.
   stamp="$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
-  name="ag-$tag-$5-$1-$stamp"
+  name="ag-$tag-$4-$1-$stamp"
   valid_name "$name"
-  log="$log_dir/$5-$1-$stamp.log"
+  log="$log_dir/$4-$1-$stamp.log"
   # This run's record, its own file. It gets the sandbox's name once that name is
   # known to be free; removal checks the name in it, never a file another run owns.
   record="$(mktemp "$log_dir/run.XXXXXX")"
@@ -414,6 +414,9 @@ start() {
       if sbx rm --force "$name" >> "$log" 2>&1; then
         timing "sbx rm"
         rm -f "$record"
+        # Only once the sandbox is gone; a failure here is a warning, not the run's status.
+        prune_refs "$name" > /dev/null 2>> "$log" \
+          || echo "warning: could not remove refs/sandboxes/$name/ from $project; agentctl clean will try again" >&2
       else
         echo "WARNING: could not remove sandbox $name. When no run of this repository is active: agentctl clean" >&2
       fi
@@ -428,13 +431,29 @@ start() {
   # untrapped SIGHUP.
   trap 'exit 129' HUP
   rc=0
-  AGENT_PROJECT_DIR="$project" bash "${BASH_SOURCE[0]}" _create "$name" "$1" "$2" "$3" "$4" "$record" > "$log" 2>&1 || rc=$?
+  AGENT_PROJECT_DIR="$project" bash "${BASH_SOURCE[0]}" _create "$name" "$1" "$2" "$3" "$record" > "$log" 2>&1 || rc=$?
   if [ "$rc" -ne 0 ]; then
     cat "$log" >&2
     exit 1
   fi
   [ "${AGENT_TIMING:-0}" = "1" ] && grep '^timing:' "$log" >&2
   timing "sandbox ready"
+}
+
+# sbx mirrors each sandbox's branches into the host repository as
+# refs/sandboxes/NAME/..., and keeps them after the sandbox is gone so that
+# unpushed work can be recovered. Work is meant to be pushed, so the kit removes
+# them: a sandbox's own when the kit removes that sandbox, and in `clean` those
+# of sandboxes sbx no longer lists.
+prune_refs() {  # prune_refs NAME: remove refs/sandboxes/NAME/*; prints how many
+  local refs ref n=0
+  refs="$(hgit -C "$project" for-each-ref --format='%(refname)' "refs/sandboxes/$1/")" || return 1
+  while IFS= read -r ref; do
+    [ -n "$ref" ] || continue
+    hgit -C "$project" update-ref -d "$ref" || return 1
+    n=$((n + 1))
+  done <<< "$refs"
+  echo "$n"
 }
 
 copy_tools() {  # copy_tools NAME: the kit's tools, unpacked by the agent user at /tmp/agentctl
@@ -522,7 +541,7 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
     ;;
   github-check)
     # Checklist sections C and D, tried for real on a throwaway repository: what the
-    # write and the read token can and cannot do, and whether the rulesets hold.
+    # agent token can and cannot do, and whether the rulesets hold.
     # With --long [MINUTES]: only C23, a push, a wait of MINUTES (default 70) and
     # another push, to see the token refreshed beyond its hour.
     shift
@@ -545,7 +564,7 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
         echo "This pushes a branch to $full with an agent's token, waits $minutes minutes, and pushes again."
         echo "To test the Mac's sleep too, close the lid for part of the wait. It removes the branch afterwards."
       else
-        echo "This tries to break $full's rules with an agent's tokens: it pushes branches and tags, opens"
+        echo "This tries to break $full's rules with an agent's token: it pushes branches and tags, opens"
         echo "and reviews a pull request, and may change the default branch if a rule does not hold."
         echo "It removes what it made afterwards."
       fi
@@ -576,44 +595,44 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
     fi
     agentctl github-check-host prepare --repo "$full" --stamp "$gh_stamp" > "$prep_file" \
       || die "could not prepare $full with gh."
-    gh_pr=""; gh_tag=""; gh_rulesets="no"
+    gh_pr=""; gh_pr_opened=""; gh_tag=""; gh_rulesets="no"
     while IFS='=' read -r key value; do
-      case "$key" in pr) gh_pr="$value" ;; tag) gh_tag="$value" ;; rulesets) gh_rulesets="$value" ;; esac
+      case "$key" in
+        pr) gh_pr="$value" ;; pr_opened) gh_pr_opened="$value" ;; tag) gh_tag="$value" ;; rulesets) gh_rulesets="$value" ;;
+      esac
     done < "$prep_file"
     [ "$gh_rulesets" = "yes" ] || echo "note: the main, main-merge and tags rulesets are not all active on $full; section D is skipped (agentctl rulesets $full)." >&2
-    [ -n "$gh_pr" ] || echo "note: no mergeable pull request could be opened as you; D3, C17's review and C20 are skipped." >&2
-    for gh_scope in write read; do
-      echo "Trying the $gh_scope token in a fresh sandbox..." >&2
-      bash "${BASH_SOURCE[0]}" _github-phase "$gh_scope" "$gh_stamp" "$gh_pr" "$gh_tag" "$gh_rulesets" >> "$gh_results" \
-        || echo "note: the $gh_scope sandbox did not finish; its items are reported as missing." >&2
-    done
+    [ -n "$gh_pr" ] || echo "note: no mergeable pull request could be opened as you; D3 is skipped." >&2
+    [ -n "$gh_pr_opened" ] || echo "note: no pull request could be opened as you; C17's comment is skipped." >&2
+    echo "Trying the agent token in a fresh sandbox..." >&2
+    bash "${BASH_SOURCE[0]}" _github-phase agent "$gh_stamp" "$gh_pr" "$gh_tag" "$gh_rulesets" 70 "$gh_pr_opened" >> "$gh_results" \
+      || echo "note: the sandbox did not finish; its items are reported as missing." >&2
     agentctl github-check-host report --repo "$full" --stamp "$gh_stamp" --prep-file "$prep_file" < "$gh_results" || status=$?
     exit "$status"
     ;;
   _github-phase)
-    # Internal: one sandbox with the given token, the items for it, then removed.
-    # Own names: `repository` and `install_helper` set `tag` and `scope` for themselves.
-    gh_phase="${2:?}"; gh_stamp="${3:?}"; gh_pr="${4:-}"; gh_tag="${5:-}"; gh_rulesets="${6:-no}"; gh_minutes="${7:-70}"
-    if [ "$gh_phase" = long ]; then gh_token="write"; else gh_token="$gh_phase"; fi
-    start claude "$gh_token" base "$here/claude-settings.json" ghcheck
+    # Internal: one sandbox with the agent token, the items of one phase, then removed.
+    # Own names: `repository` sets `tag` for itself.
+    gh_phase="${2:?}"; gh_stamp="${3:?}"; gh_pr="${4:-}"; gh_tag="${5:-}"; gh_rulesets="${6:-no}"; gh_minutes="${7:-70}"; gh_pr_opened="${8:-}"
+    start claude base "$here/claude-settings.json" ghcheck
     copy_tools "$name"
     sbx exec "$name" -- python3 -I /tmp/agentctl/tools/run.py github-check-inside --phase "$gh_phase" \
       --repo "$full" --stamp "$gh_stamp" --dir "$project" --pr "$gh_pr" --tag "$gh_tag" --rulesets "$gh_rulesets" \
-      --minutes "$gh_minutes"
+      --minutes "$gh_minutes" --pr-opened "$gh_pr_opened"
     ;;
   _create)
     # Internal: one sandbox, in a process of its own (see create).
     need_sbx
     repository
-    create "${2:?}" "${3:?}" "${4:?}" "${5:?}" "${6:?}" "${7:?}"
+    create "${2:?}" "${3:?}" "${4:?}" "${5:?}" "${6:?}"
     ;;
   run)
     shift
-    harness="claude"; scope="write"; network="base"; settings="$here/claude-settings.json"; label=run; prompt=""; mode="shell"
+    harness="claude"; network="base"; settings="$here/claude-settings.json"; label=run; prompt=""; mode="shell"
     while [ $# -gt 0 ]; do
       case "$1" in
         claude|codex|ollama) harness="$1" ;;
-        --read-only) scope="read" ;;
+        --read-only) die "--read-only is gone: the agent token now has one profile (docs/setup.md, section 5)." ;;
         --build-network) network="build" ;;
         --settings) settings="${2:?--settings needs a file}"; shift ;;
         --label) label="${2:?--label needs a name}"; shift ;;
@@ -624,7 +643,7 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
       esac
       shift
     done
-    start "$harness" "$scope" "$network" "$settings" "$label"
+    start "$harness" "$network" "$settings" "$label"
     case "$harness" in
       claude) agent_cmd="claude" ;;
       codex) agent_cmd="codex" ;;
@@ -672,17 +691,41 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
       fi
       rm -f "$rec"
     done
+    # The mirrored refs of this kit's sandboxes of this repository (names
+    # ag-TAG-...) that sbx no longer lists (see prune_refs); never those of a listed
+    # one, nor of a sandbox someone made with plain sbx, whose refs may hold unpushed
+    # work. The refs are listed before the sandboxes, so a run that starts in between
+    # is listed and kept.
+    gone="$(hgit -C "$project" for-each-ref --format='%(refname)' refs/sandboxes/ | sed -n 's|^refs/sandboxes/\([^/][^/]*\)/.*|\1|p' | sort -u)" \
+      || die "cannot list the refs/sandboxes/ refs of $project"
+    daemon_ready || die "the sbx daemon does not answer; nothing pruned."
+    listed="$(sbx ls 2>/dev/null)" || die "cannot list the sandboxes; nothing pruned."
+    pruned=0
+    while IFS= read -r sandbox; do
+      [ -n "$sandbox" ] || continue
+      case "$sandbox" in "ag-$tag-"*) ;; *) continue ;; esac
+      if printf '%s\n' "$listed" | tr -s '[:blank:]' '\n' | grep -qxF -- "$sandbox"; then continue; fi
+      if n="$(prune_refs "$sandbox")"; then
+        pruned=$((pruned + n))
+      else
+        echo "could not remove every ref under refs/sandboxes/$sandbox/" >&2
+      fi
+    done <<< "$gone"
+    if [ "$pruned" -gt 0 ]; then
+      echo "removed $pruned refs/sandboxes/ ref(s) that sbx kept from sandboxes that no longer exist"
+      echo "(sbx keeps them so unpushed work can be recovered; work is meant to be pushed)"
+    fi
     ;;
   check)
     shift
     harness="${1:-claude}"
-    start "$harness" read base "$here/claude-settings.json" check
+    start "$harness" base "$here/claude-settings.json" check
     copy_tools "$name"
     status=0
     # The SHA-256 of every token the helper has handed the proxy (it records each
     # one), so the sandbox can tell the real token from the proxy's look-alike
     # placeholder. Never the tokens themselves.
-    issued="$(tr '\n' ' ' < "$helper_dir/issued-read.sha256" 2>/dev/null || true)"
+    issued="$(tr '\n' ' ' < "$helper_dir/issued.sha256" 2>/dev/null || true)"
     [ -n "$issued" ] || echo "note: the helper has recorded no token yet; the github token check cannot compare" >&2
     timing "tools copied in"
     # A 0600 file copied in, to see what `sbx cp` does to a file's mode.

@@ -128,14 +128,15 @@ AGENT_SANDBOX_KIT_VERSION=<sha> agentctl version
 - 建立它，然後記下 App ID。
 - 在「Private keys」下產生一把 private key。會下載一個 `.pem` 檔案。
 
-這份清單是 App 最多能做的事。沒有任何 sandbox 會拿到全部。每次執行時，proxy 會向你 Mac 上的 helper 要一個有效一小時的 token，並縮減為 kit 中固定的兩種 profile 之一：
+這份清單是 App 最多能做的事。每次執行時，proxy 會向你 Mac 上的 helper 要一個有效一小時、只限該 repo 的 token，權限是 kit 中固定的一組：
 
-| Profile | 使用者 | Contents | Pull requests | Issues |
-|---|---|---|---|---|
-| `write`（預設） | `agentctl run` | write | read | write |
-| `read` | `agentctl run --read-only`、`agentctl check` | read | write | write |
+| 使用者 | Contents | Pull requests | Issues |
+|---|---|---|---|
+| `agentctl run`、`agentctl check`、`agentctl github-check` | write | write | write |
 
-`write` token 可以 push branch，並在 issue 上留言或加 label，但依它所持有的權限，無法開啟、review 或 merge pull request。`read` token 不能 push，但可以 review。一項但書：GitHub 的 merge endpoint 只要求 Contents: write，所以除非套用 `main-merge` ruleset，否則 `write` token 可以透過 API merge pull request。請見步驟 5.2 與 [GitHub suggestions](suggestions/github-zh-TW.md)。
+這個 token 可以 push branch、開啟 pull request 並在上面留言，以及在 issue 上留言與加 label。每個 token 都附帶 Metadata: read。
+
+以前還有第二種不能 push 的 `read` token，而預設的 token 不能開啟 pull request。在 GitHub 上實際執行的結果顯示，這樣的區分保護不了多少：`read` token 照樣能開啟 pull request，而擋住 merge 進預設 branch、擋住更動 tag 的是 ruleset（透過 API 的 merge 被 `main-merge` 拒絕），不是 token。會開啟 pull request 的 agent 需要 pull requests write。所以現在只有一種 token，保護預設 branch 與 tag 的是步驟 5.2 的 ruleset。沒有 ruleset 時，這個 token 可以透過 API merge pull request。它也可以 approve pull request，而且它的核准可能會被計入所需的核准數；請見 [GitHub suggestions](suggestions/github-zh-TW.md)。
 
 ### 5.1 把 App 的 id 與 key 放到 Mac 上
 
@@ -165,7 +166,7 @@ mv ~/Downloads/YOUR_APP.private-key.pem ~/.config/agent-app/key.pem && chmod 600
 agentctl rulesets OWNER/REPO
 ```
 
-預期會看到 `created ruleset 'main'`、`created ruleset 'main-merge'` 與 `created ruleset 'tags'`（第二次執行則是 `updated`）。它需要 `gh` 以該 repo 管理員的身分登入。私有 repo 需要付費的 GitHub 方案才能使用 ruleset。這個步驟對設定而言是選用的，但 checklist 的 D 區會測試它，而且沒有 `main-merge` 時，push token 可以透過 API merge pull request。
+預期會看到 `created ruleset 'main'`、`created ruleset 'main-merge'` 與 `created ruleset 'tags'`（第二次執行則是 `updated`）。它需要 `gh` 以該 repo 管理員的身分登入。私有 repo 需要付費的 GitHub 方案才能使用 ruleset。這個步驟對設定而言是選用的，但 checklist 的 D 區會測試它，而且沒有 `main-merge` 時，agent token 可以透過 API merge pull request。
 
 ## 6. 執行 `agentctl setup`
 
@@ -241,7 +242,7 @@ cd ~/dev/REPO && agentctl check
 
 它會建立一個全新的 sandbox，把 kit 的工具複製進去，在那裡執行 `agentctl doctor --inside`，然後移除該 sandbox。預期每項檢查一行：看不到私人的主機資料夾、主機 repo 以唯讀方式掛載、沒有 SSH 或雲端憑證資料夾、沒有可用的 SSH agent、環境中沒有真實的 GitHub token，以及 `https://example.com` 被封鎖。全部都應該顯示 `ok`。在那之前，script 會從新 sandbox 內部探測網路。經由 proxy 時，`https://github.com/` 必須有回應，`https://example.com/` 與 `https://registry.npmjs.org/` 則必須沒有回應。繞過 proxy 時（`curl --noproxy '*'`），`https://example.com/` 與 `https://1.1.1.1/`（以名稱與以位址）都必須完全沒有回應。若應該被封鎖的有回應，執行會停止並指出該 URL。
 
-`agentctl check codex` 對 Codex 做同樣的檢查，`agentctl check ollama` 則對 Ollama。這項檢查使用 `read` token。
+`agentctl check codex` 對 Codex 做同樣的檢查，`agentctl check ollama` 則對 Ollama。這項檢查使用與一般執行相同的 token。
 
 接著是互動式執行。它會在一個為 Claude Code（預設的 harness）建立的新 sandbox 裡開一個 shell：
 
@@ -261,7 +262,6 @@ agentctl run
 |---|---|
 | `claude`、`codex`、`ollama` | 這個 sandbox 為哪個 agent 建立（它的登入，以及 Claude Code 的 deny 規則）。預設為 `claude` |
 | `--agent` | 直接以互動方式啟動 agent，而不是開 shell |
-| `--read-only` | 使用 `read` token：不能 push，可以 review pull request |
 | `--build-network` | 另外允許 `sandbox/allowlist-build.txt` 中的套件 registry |
 | `--settings FILE` | 使用這個 Claude Code 設定檔，取代 `sandbox/claude-settings.json` |
 | `--label NAME` | 這次執行的名稱（a-z、0-9、`-`；最多 20 個字元），是 sandbox 名稱的一部分 |
@@ -289,7 +289,7 @@ kit 自己在主機上的 `git` 指令，執行時會關閉 `core.fsmonitor`、`
 
 clone 模式會讓 sandbox 以唯讀方式看到整個 repo 目錄，包括被忽略的檔案，所以不要在其中放任何機密。若仍要略過機密名稱檢查，請設定 `AGENT_ALLOW_FILES_IN_TREE=1`。若要在探測無法從內部連到 `github.com` 時繼續，請設定 `AGENT_SKIP_NETWORK_PROBE=1`。兩者都會削弱邊界；請在明知後果的情況下使用。
 
-若某次執行結束時沒有清理（被中止，或 Mac 重新啟動），它的 sandbox 會留著。該 repo 下一次的 `agentctl run` 或 `agentctl check` 會列出它，並提示你執行 `agentctl clean`；它不會自行移除，因為只有你知道這個 repo 是否還有其他執行正在進行。確定沒有時，在該 repo 中執行 `agentctl clean`：它會移除紀錄所指的 sandbox，並清掉這些紀錄。紀錄在 `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/`。遺留的 sandbox 仍持有 token helper，所以不要讓它被放著太久。若要手動列出並移除：
+若某次執行結束時沒有清理（被中止，或 Mac 重新啟動），它的 sandbox 會留著。該 repo 下一次的 `agentctl run` 或 `agentctl check` 會列出它，並提示你執行 `agentctl clean`；它不會自行移除，因為只有你知道這個 repo 是否還有其他執行正在進行。確定沒有時，在該 repo 中執行 `agentctl clean`：它會移除紀錄所指的 sandbox，並清掉這些紀錄。它也會移除 sbx 鏡像到你 repo 中、而 `sbx ls` 已不再列出的 sandbox 的 `refs/sandboxes/NAME/...` ref，並告訴你移除了幾個。sbx 保留這些 ref，是為了讓 sandbox 沒有 push 的工作可以找回來；kit 移除它們，因為工作本來就應該 push。執行移除自己的 sandbox 時，也會移除那個 sandbox 的 ref；若無法移除 sandbox，ref 會留給 `agentctl clean`。紀錄在 `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/`。遺留的 sandbox 仍持有 token helper，所以不要讓它被放著太久。若要手動列出並移除：
 
 ```bash
 sbx ls
@@ -304,7 +304,7 @@ sandbox 的 GitHub token 每 45 分鐘更換一次，所以一次執行要跑多
 | 你看到的 | 意思 | 該怎麼做 |
 |---|---|---|
 | git：`fatal: Authentication failed for 'https://github.com/…'` 或 `could not read Username … terminal prompts disabled`；`gh` 或 API：`HTTP 401: Bad credentials` | token 已過期，或根本沒有被注入：更新機制沒有運作。是 kit 或 sbx 的問題，不是權限被拒 | 記下 sandbox 已經執行了多久、Mac 是否睡眠過，並回報 |
-| git：`remote: Permission to OWNER/REPO.git denied to …[bot]` 以及 `The requested URL returned error: 403` | token 有效，但不能 push（`--read-only` 的執行） | 這是邊界在正常運作，不要重試 |
+| git：`remote: Permission to OWNER/REPO.git denied to …[bot]` 以及 `The requested URL returned error: 403` | token 有效，但不能 push：App 沒有 Contents: Read and write，或它的安裝尚未接受這項權限 | 檢查 App 的權限（步驟 5），並在安裝上接受它們 |
 | git：`remote: error: GH013: Repository rule violations found` 以及 `! [remote rejected] … (push declined due to repository rule violations)` | ruleset 擋下了這次 push（預設 branch、tag） | 這是邊界在正常運作，不要重試 |
 | `gh` 或 API：對一個你知道存在的 repo 回 `HTTP 404` | token 只限一個 repo，而這是另一個 | 符合預期 |
 | `gh` 或 API：`HTTP 403`，訊息中有 `rate limit` | GitHub 的速率限制，不是權限被拒 | 等一下再試 |
@@ -347,7 +347,7 @@ agentctl run ollama
 cd ~/dev/agent-sandbox-kit && git pull && ./install.sh
 ```
 
-舊版本仍保持安裝；`current` 會移動。若 release notes 或 commit 訊息說機器設定有變，請重新執行 `agentctl setup`；在更動 sandbox script、token profile 或 allowlist 之後，請重新執行 [checklist](checklist-zh-TW.md)。每次執行都會重寫它的 token helper，所以它們會跟隨正在執行的版本。
+舊版本仍保持安裝；`current` 會移動。若 release notes 或 commit 訊息說機器設定有變，請重新執行 `agentctl setup`；在更動 sandbox script、token 的權限或 allowlist 之後，請重新執行 [checklist](checklist-zh-TW.md)。每次執行都會重寫它的 token helper，所以它們會跟隨正在執行的版本。
 
 若要回到舊版本，請再次安裝較早的 commit，或以 `AGENT_SANDBOX_KIT_VERSION=<sha>` 為單一指令執行它。
 

@@ -53,8 +53,8 @@
 | 回報殘留 | 被終止的執行或重新啟動的 Mac 會留下一筆記錄；該 repo 的下一次執行會列出舊的 sandbox（它仍持有一個其 helper 可以產生 token 的 secret），由 `agentctl clean` 移除 | 在你執行 `agentctl clean` 之前的殘留。沒有任何東西會自動移除它，因為只有你知道是否還有執行正在進行 |
 | VM 內沒有認證資訊；由 proxy 注入 token | 竊取長期有效的認證資訊；使用 SSH 金鑰或你自己的登入 | token 在它那一小時內、在其權限範圍內被濫用。 |
 | 關閉 SSH agent 轉送、關閉共用 skill | 透過 host 使用你的金鑰；從其他情境拾取 skill | |
-| 一小時的 token、單一 repo、兩種 profile | 碰到其他 repo；從 `--read-only` 執行 push；從 `write` 執行開啟或 merge pull request | 以路徑為單位的限制（GitHub 沒有）。除非套用 `main-merge` ruleset，否則無法擋住透過 API merge。 |
-| Ruleset | 直接 push 到預設 branch、force-push、刪除 branch、tag 手法、由 push token merge | 沒有被任何 ruleset 涵蓋的 branch 上的任何事；人核准的不良變更。 |
+| 一小時的 token、單一 repo、一組固定的權限 | 碰到其他 repo；更改 workflow、設定、secret 或 commit status | 以路徑為單位的限制（GitHub 沒有）。透過 API merge 或 approve pull request：那是 ruleset 與 code owner review 的工作。 |
+| Ruleset | 直接 push 到預設 branch、force-push、刪除 branch、tag 手法、由 agent token merge | 沒有被任何 ruleset 涵蓋的 branch 上的任何事；人核准的不良變更。 |
 | Claude Code deny rule | 常見寫法下的少數指令所造成的無心之失 | 不是控制，也不是一層防線：`git push origin +main`、`--force-with-lease` 和 `gh api -X DELETE` 可以繞過它們，而且 agent 可以在 VM 內改寫設定檔。不適用於 Codex。 |
 | Mac 衛生 | sandbox 周圍的路徑：同步、Full Disk Access、安裝在 host 上的 agent | 你沒有做的任何事。大部分是你要遵守的規則，而不是控制。 |
 
@@ -62,20 +62,19 @@
 
 **為什麼每位開發者一個 GitHub App。** 其他選擇是你自己的個人 token，或第二個 GitHub 使用者。個人 token 帶著你能做的一切，包括管理員權限，而且不會很快過期。第二個使用者要佔一個席位，還要一個長期有效的 token。App 只有你給它的權限，不論你自己的角色是什麼。它的 installation token 一小時後過期，用它們做的 commit 和留言會顯示是哪位開發者的 agent 做的。每位開發者有自己的 App（例如 `alice-agent`），所以一位開發者的 agent 絕不會持有另一位的存取權，而且私鑰只放在該開發者的 Mac 上。
 
-**東西放在哪裡。** App 的 id 和私鑰在 host 上的 `~/.config/agent-app/`（`app-id`，以及權限模式為 600 的 `key.pem`），在所有 repo 之外。金鑰絕不進入 sandbox。對於每個 repo 和 profile，`agentctl run` 會在 `~/.local/state/agent-sandbox-kit/helpers/` 寫入一個小 helper，依 owner 和名稱分別存放；記錄也以同樣方式存放。repo 名稱以資料的形式傳給 helper，絕不是腳本文字。host 上的 `sbx` proxy 在 sandbox 需要 GitHub token 時執行 helper，並在送出時把 placeholder 換成真正的 token。sandbox 自始至終只持有 placeholder。
+**東西放在哪裡。** App 的 id 和私鑰在 host 上的 `~/.config/agent-app/`（`app-id`，以及權限模式為 600 的 `key.pem`），在所有 repo 之外。金鑰絕不進入 sandbox。對於每個 repo，`agentctl run` 會在 `~/.local/state/agent-sandbox-kit/helpers/` 寫入一個小 helper，依 owner 和名稱分別存放；記錄也以同樣方式存放。repo 名稱以資料的形式傳給 helper，絕不是腳本文字。host 上的 `sbx` proxy 在 sandbox 需要 GitHub token 時執行 helper，並在送出時把 placeholder 換成真正的 token。sandbox 自始至終只持有 placeholder。
 
-**兩種 profile。** 每個 token 只限一個 repo，並且是 App 權限的子集。token 快取以 repo、App 和確切的權限組合為鍵，所以 `read` token 絕不會被當成 `write` token 交出去。
+**一種 profile。** 每個 token 只限一個 repo，並且是 App 權限的子集，每次執行都是同一個子集。token 快取以 repo、App 和確切的權限組合為鍵，所以在另一組權限下產生的 token 絕不會被交出去。
 
-| Profile | Permissions | The agent can | The agent cannot |
-|---|---|---|---|
-| `write`（預設） | contents write、pull requests read、issues write | push branch；對 issue 留言與加 label；讀取 pull request | 開啟、review 或 merge pull request |
-| `read`（`--read-only`） | contents read、pull requests write、issues write | 讀取 repo；review pull request；對 issue 留言與加 label | push |
+| Permissions | The agent can | The agent cannot |
+|---|---|---|
+| contents write、pull requests write、issues write（隱含 metadata read） | push branch；開啟 pull request 並在上面留言；對 issue 留言與加 label | 更改 workflow、設定、secret 或 commit status；看到其他 repo |
 
 這些是刻意寫成已安裝 kit 中的常數。repo 無法要求更多。
 
-`read` profile 持有 pull requests write，這也是開啟 pull request 所需要的。GitHub 是否讓這樣的 token 開啟 pull request 尚未驗證；請假設它可以。它無法透過 API merge，因為 merge 需要 contents write。
+以前有兩種 profile：預設的那種可以 push 但不能開啟 pull request，`read` 那種可以 review 但不能 push。在 GitHub 上實際執行的結果顯示，這樣的區分保護不了多少：`read` token 照樣能開啟 pull request，而擋住 merge 進預設 branch、擋住更動 tag 的是 ruleset（透過 API 的 merge 被 `main-merge` 拒絕），不是 token。會開啟 pull request 的 agent 需要 pull requests write，所以這唯一的 profile 持有它。
 
-依 GitHub 目前的規則，`write` token 仍可透過 API merge pull request，即使它只持有 pull requests read。原因是 merge 會更新預設 branch，而 contents write 允許 push。`main-merge` ruleset（[suggestions/github-zh-TW.md](suggestions/github-zh-TW.md)）封住了這一點。沒有它的話，請把「不能 merge」視為未經證實。
+所以重擔落在 ruleset 上。持有 contents write 與 pull requests write，依 GitHub 的規則，這個 token 可以透過 API merge pull request；`main-merge` ruleset（[suggestions/github-zh-TW.md](suggestions/github-zh-TW.md)）會拒絕這次 merge。沒有 ruleset 的話，請把「不能 merge」視為不成立。pull requests write 也讓 agent 可以 approve pull request、關閉或重新開啟任何 pull request、編輯它的標題與內文，以及 dismiss review。請把 agent 的核准當成毫無價值。要求 code owner 的 review 並不會把它排除在核准數之外：它只是額外要求其中一個核准必須來自 code owner，所以在要求兩個核准時，agent 的核准加上一位 code owner 的核准就足夠了。[suggestions/github-zh-TW.md](suggestions/github-zh-TW.md) 說明如何設定核准數。
 
 ## 6. Mac 衛生
 
@@ -101,9 +100,9 @@
 | 4 | agent 把資料送到你沒有允許的 host | 全部封鎖的 preset、基本允許清單、每次啟動的探測 | 送往允許清單上的 GitHub 或模型供應商的資料 |
 | 5 | sandbox 比你以為的更開放，或有繞過 proxy 的直接通路 | 每次啟動時從內部探測，經過 proxy 與繞過 proxy 各一次；`agentctl check` | 探測無法分辨 origin 自己的 403 或 5xx 與 proxy 的拒絕 |
 | 6 | agent 竊取長期有效的認證資訊 | VM 內沒有；金鑰留在 host；關閉 SSH agent 轉送 | 你放進 repo 的認證資訊 |
-| 7 | agent 濫用它的 GitHub token | 一個 repo、一小時、兩種 profile；App 沒有 Workflows、Administration 或 Secrets | 單一 repo 內被允許的任何事，例如 push 一個不良的 branch |
+| 7 | agent 濫用它的 GitHub token | 一個 repo、一小時、一組固定的權限；App 沒有 Workflows、Administration 或 Secrets | 單一 repo 內被允許的任何事，例如 push 一個不良的 branch |
 | 8 | agent push 到預設 branch 或改寫它 | `main` ruleset | 若已套用則沒有。沒有它的話，什麼都擋不住 |
-| 9 | agent 自己 merge pull request | `write` token 沒有 pull request write；`main-merge` ruleset | 除非套用 `main-merge`，否則 `write` token 可以透過 API merge |
+| 9 | agent 自己 merge pull request | `main-merge` ruleset | 除非套用 `main-merge`，否則 agent token 可以透過 API merge。不論是否要求 code owner 的 review，它的核准都可能被計入所需的核准數 |
 | 10 | agent 刪除 branch 或移動 tag | 針對 tag 的 `tags` ruleset | 建議的 ruleset 只涵蓋預設 branch 和 tag：agent 可以對任何其他 branch 做 force-push 或刪除，包括別人的 pull request branch |
 | 11 | agent 更改守護它的東西（workflow、設定、指示檔） | App 沒有 Workflows 或 Administration 權限 | 指示檔可以在人核准的 pull request 中被更改。Claude Code 的 deny rule 不算控制 |
 | 12 | agent 讀到的文字（issue、網頁、相依套件）告訴它該做什麼 | 上述的能力限制；[suggestions/agents-md-zh-TW.md](suggestions/agents-md-zh-TW.md) 中的規則 | 沒有任何控制能偵測被注入的指示。這些限制只能限定它能做什麼 |
@@ -116,7 +115,7 @@
 
 ## 8. 雲端 session 是例外
 
-網頁版的 Claude Code 和 Codex cloud 在供應商的伺服器上執行。它們以你連接給它們的個人 GitHub 帳號行動，不是以你的 agent App，所以 sandbox、token profile 和網路允許清單都不適用。它們的存取範圍就是該帳號能做的一切，而那常常是你的管理員權限。
+網頁版的 Claude Code 和 Codex cloud 在供應商的伺服器上執行。它們以你連接給它們的個人 GitHub 帳號行動，不是以你的 agent App，所以 sandbox、agent token 和網路允許清單都不適用。它們的存取範圍就是該帳號能做的一切，而那常常是你的管理員權限。
 
 如果你使用它們：
 

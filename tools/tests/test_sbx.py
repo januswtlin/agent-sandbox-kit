@@ -33,8 +33,13 @@ if [ "$1" = cp ] && [ -n "${SBX_CP_MODES:-}" ] && [ "${3##*:}" = /tmp/agentctl-t
   python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$2" >> "$SBX_CP_MODES"
   cp "$2" "$SBX_CP_MODES.tar"
 fi
+# SBX_MIRROR: as sbx does, mirror the new sandbox's branch into the host repository.
+if [ "$1" = create ] && [ -n "${SBX_MIRROR:-}" ]; then
+  git -C "$SBX_MIRROR" update-ref "refs/sandboxes/$4/main" HEAD
+  [ "${SBX_MIRROR_LOCK:-}" = 1 ] && : > "$SBX_MIRROR/.git/refs/sandboxes/$4/main.lock"
+fi
 case "$1" in
-  ls) [ -n "${SBX_LIST:-}" ] && printf '%s\n' $SBX_LIST; exit 0 ;;
+  ls) [ "${SBX_FAIL:-}" = ls ] && exit 1; [ -n "${SBX_LIST:-}" ] && printf '%s\n' $SBX_LIST; exit 0 ;;
   exec)
     probing=0; i=0
     for arg in "$@"; do
@@ -93,6 +98,11 @@ class SbxTests(unittest.TestCase):
     def verbs(self, calls):
         return [c.split()[0] for c in calls]
 
+    @staticmethod
+    def helpers(calls):
+        """The helper each `sbx secret set` points the proxy at."""
+        return [c.split("--command ")[1].split()[0] for c in calls if c.startswith("secret")]
+
     def test_an_unattended_run_gets_a_fresh_sandbox_that_is_removed_afterwards(self):
         run, calls = self.agentctl("run", "--prompt", "do it")
         self.assertEqual(run.returncode, 0, run.stderr)
@@ -100,7 +110,7 @@ class SbxTests(unittest.TestCase):
         self.assertLess(verbs.index("create"), verbs.index("run"))
         self.assertEqual(verbs[-2:], ["run", "rm"])
         self.assertIn("--clone", next(c for c in calls if c.startswith("create")))
-        self.assertTrue(any("github-token-write" in c for c in calls if c.startswith("secret")))
+        self.assertEqual([Path(h).name for h in self.helpers(calls)], ["github-token"])
         self.assertTrue(any(c.endswith("-- -p do it") for c in calls if c.startswith("run")))
         self.assertFalse(list((self.tmp / "state").rglob("*.created")))
 
@@ -119,9 +129,102 @@ class SbxTests(unittest.TestCase):
         names = [c.split("--name ")[1].split()[0] for c in calls if c.startswith("create")]
         self.assertEqual(len(set(names)), 2)
 
-    def test_read_only_gets_the_read_token_and_build_network_the_registries(self):
-        _, calls = self.agentctl("run", "codex", "--read-only", "--build-network", "--prompt", "look")
-        self.assertTrue(any("github-token-read" in c for c in calls if c.startswith("secret")))
+    def test_read_only_is_refused_before_anything_is_created(self):
+        run, calls = self.agentctl("run", "--read-only", "--prompt", "look")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("one profile", run.stderr)
+        self.assertEqual(len(run.stderr.strip().splitlines()), 1, run.stderr)
+        self.assertNotIn("create", self.verbs(calls))
+
+    def test_only_one_helper_is_written_and_it_names_no_profile(self):
+        _, calls = self.agentctl("run", "--prompt", "x")
+        helper_dir = Path(self.helpers(calls)[0]).parent
+        self.assertEqual(sorted(p.name for p in helper_dir.glob("github-token*")), ["github-token"])
+        text = (helper_dir / "github-token").read_text()
+        self.assertNotIn("--profile", text)
+        self.assertIn('--record "$here/issued.sha256"', text)
+
+    def test_the_helpers_of_older_versions_are_removed(self):
+        helper_dir = self.tmp / "state/agent-sandbox-kit/helpers/o/r"
+        helper_dir.mkdir(parents=True)
+        old = ["github-token-write", "github-token-read", "issued-write.sha256", "issued-read.sha256"]
+        for name in old:
+            (helper_dir / name).write_text("old\n")
+        run, _ = self.agentctl("run", "--prompt", "x")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        for name in old:
+            self.assertFalse((helper_dir / name).exists(), name)
+        self.assertTrue((helper_dir / "github-token").exists())
+
+    def git(self, *a):
+        return subprocess.run(["git", "-C", str(self.repo), *a], check=True, capture_output=True, text=True,
+                              env=dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+                                       GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")).stdout
+
+    def test_a_run_removes_its_own_sandboxs_mirrored_refs_and_no_others(self):
+        self.git("commit", "-q", "--allow-empty", "-m", "x")
+        self.git("update-ref", "refs/sandboxes/ag-other/main", "HEAD")
+        for args in (("run", "--prompt", "x"), ("check",)):
+            with self.subTest(args=args):
+                self.log.unlink(missing_ok=True)
+                run, calls = self.agentctl(*args, SBX_MIRROR=str(self.repo))
+                self.assertEqual(run.returncode, 0, run.stderr)
+                name = next(c for c in calls if c.startswith("create")).split("--name ")[1].split()[0]
+                left = self.git("for-each-ref", "--format=%(refname)").split()
+                self.assertNotIn(f"refs/sandboxes/{name}/main", left)
+                self.assertIn("refs/sandboxes/ag-other/main", left)
+
+    def test_refs_stay_when_the_sandbox_could_not_be_removed(self):
+        self.git("commit", "-q", "--allow-empty", "-m", "x")
+        run, calls = self.agentctl("run", "--prompt", "x", SBX_MIRROR=str(self.repo), SBX_FAIL="rm")
+        name = next(c for c in calls if c.startswith("create")).split("--name ")[1].split()[0]
+        self.assertIn(f"refs/sandboxes/{name}/main", self.git("for-each-ref", "--format=%(refname)").split())
+
+    def test_a_failure_to_remove_the_refs_warns_without_changing_the_runs_status(self):
+        self.git("commit", "-q", "--allow-empty", "-m", "x")
+        run, _ = self.agentctl("run", "--prompt", "x", SBX_MIRROR=str(self.repo), SBX_MIRROR_LOCK="1")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("could not remove refs/sandboxes/", run.stderr)
+
+    def test_clean_prunes_the_refs_sbx_kept_of_sandboxes_it_no_longer_lists(self):
+        git = self.git
+        git("commit", "-q", "--allow-empty", "-m", "x")
+        # The kit names this repository's sandboxes ag-TAG-...; learn TAG from a run.
+        _, calls = self.agentctl("run", "--prompt", "x")
+        name = next(c.split("--name ")[1].split()[0] for c in calls if c.startswith("create"))
+        kit = name.split("-run-")[0] + "-"                      # "ag-TAG-"
+        self.log.unlink()
+        for ref in (f"refs/sandboxes/{kit}gone/main", f"refs/sandboxes/{kit}gone/agent/x", f"refs/sandboxes/{kit}gone-too/main",
+                    f"refs/sandboxes/{kit}alive/main", "refs/sandboxes/my-own/main", "refs/heads/keep", "refs/tags/keep"):
+            git("update-ref", ref, "HEAD")
+        # {kit}gone is a prefix of a listed name; only an exact name counts as listed.
+        run, _ = self.agentctl("clean", SBX_LIST=f"{kit}alive {kit}gone-x")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        left = git("for-each-ref", "--format=%(refname)").split()
+        self.assertIn(f"refs/sandboxes/{kit}alive/main", left)
+        self.assertIn("refs/sandboxes/my-own/main", left)        # made with plain sbx: never the kit's to prune
+        self.assertIn("refs/heads/keep", left)
+        self.assertIn("refs/tags/keep", left)
+        self.assertFalse([r for r in left if r.startswith((f"refs/sandboxes/{kit}gone/", f"refs/sandboxes/{kit}gone-too/"))], left)
+        self.assertIn("removed 3 refs/sandboxes/", run.stdout)
+        self.assertIn("meant to be pushed", run.stdout)
+        # Nothing left to prune: nothing is said.
+        run, _ = self.agentctl("clean", SBX_LIST=f"{kit}alive")
+        self.assertNotIn("refs/sandboxes/", run.stdout)
+
+    def test_clean_prunes_nothing_when_the_sandboxes_cannot_be_listed(self):
+        git = self.git
+        git("commit", "-q", "--allow-empty", "-m", "x")
+        _, calls = self.agentctl("run", "--prompt", "x")
+        name = next(c.split("--name ")[1].split()[0] for c in calls if c.startswith("create"))
+        git("update-ref", f"refs/sandboxes/{name}x/main", "HEAD")
+        run, _ = self.agentctl("clean", SBX_FAIL="ls", AGENT_DAEMON_WAIT="1")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn(f"refs/sandboxes/{name}x/main", git("for-each-ref", "--format=%(refname)").split())
+
+    def test_build_network_adds_the_registries(self):
+        _, calls = self.agentctl("run", "codex", "--build-network", "--prompt", "look")
+        self.assertEqual([Path(h).name for h in self.helpers(calls)], ["github-token"])
         self.assertTrue(any("registry.npmjs.org" in c and "--sandbox" in c for c in calls if c.startswith("policy")))
         self.assertTrue(any(c.endswith("-- exec look") for c in calls if c.startswith("run")))
         self.assertFalse(any(c.startswith("cp") for c in calls))  # deny rules are for Claude Code only
@@ -339,7 +442,8 @@ class SbxTests(unittest.TestCase):
         run, calls = self.agentctl("check")
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertTrue(any("doctor --inside" in c for c in calls if c.startswith("exec")))
-        self.assertTrue(any("github-token-read" in c for c in calls if c.startswith("secret")))
+        # The same token as a run: there is only one.
+        self.assertEqual([Path(h).name for h in self.helpers(calls)], ["github-token"])
         self.assertEqual(self.verbs(calls)[-1], "rm")
 
     def test_bad_options_are_refused_before_anything_is_created(self):
@@ -367,7 +471,7 @@ class CheckTests(unittest.TestCase):
     def test_check_hands_the_sandbox_the_recorded_hashes_never_a_token(self):
         # What the helper would have recorded when the proxy asked it for tokens.
         self.agentctl("check")   # writes the helper and its directory
-        record = next((self.tmp / "state").rglob("github-token-read")).parent / "issued-read.sha256"
+        record = next((self.tmp / "state").rglob("github-token")).parent / "issued.sha256"
         hashes = ["a" * 64, "b" * 64]
         record.write_text("\n".join(hashes) + "\n")
         self.log.unlink()
@@ -380,8 +484,8 @@ class CheckTests(unittest.TestCase):
 
     def test_the_helper_records_each_token_it_hands_out(self):
         self.agentctl("check")
-        helper = next((self.tmp / "state").rglob("github-token-read")).read_text()
-        self.assertIn('--record "$here/issued-read.sha256"', helper)
+        helper = next((self.tmp / "state").rglob("github-token")).read_text()
+        self.assertIn('--record "$here/issued.sha256"', helper)
 
     def test_a_read_only_installed_kit_still_gives_a_bundle_the_agent_can_unpack(self):
         # As install.sh leaves it: directories 0555, files 0444.
@@ -417,7 +521,7 @@ case "$*" in
   *rulesets*) echo "main main-merge tags" ;;
   *.object.sha*) echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
   *"pulls --method POST"*) echo 12 ;;
-  *.mergeable*) echo true ;;
+  *.mergeable*) echo "${GH_MERGEABLE:-true}" ;;
   *"state=open&head="*"-pr "*) echo 12 ;;
   *git/ref/tags/*) echo "HTTP 404" >&2; exit 1 ;;
   *) echo "{}" ;;
@@ -460,17 +564,16 @@ class GithubCheckTests(unittest.TestCase):
         self.assertFalse(self.gh_calls())
         self.assertFalse(self.log.exists())
 
-    def test_it_tries_the_write_token_then_the_read_token_and_cleans_up(self):
+    def test_it_tries_the_agent_token_in_one_sandbox_and_cleans_up(self):
         run, calls = self.agentctl("github-check", "o/r", AGENT_GITHUB_CHECK_YES="1")
-        secrets = [c for c in calls if c.startswith("secret")]
-        self.assertEqual(len(secrets), 2)
-        self.assertIn("github-token-write", secrets[0])
-        self.assertIn("github-token-read", secrets[1])
+        self.assertEqual([Path(h).name for h in SbxTests.helpers(calls)], ["github-token"])
         inside = [c for c in calls if "github-check-inside" in c]
-        self.assertEqual([("--phase write" in c, "--phase read" in c) for c in inside], [(True, False), (False, True)])
+        self.assertEqual(len(inside), 1)
+        self.assertIn("--phase agent", inside[0])
         self.assertIn("--pr 12", inside[0])
+        self.assertIn("--pr-opened 12", inside[0])
         self.assertIn("--rulesets yes", inside[0])
-        self.assertEqual(sum(c.startswith("rm --force") for c in calls), 2)   # both sandboxes removed
+        self.assertEqual(sum(c.startswith("rm --force") for c in calls), 1)   # the sandbox removed
         gh = self.gh_calls()
         self.assertTrue(any("pulls/12 --method PATCH" in c for c in gh))   # the pull request closed
         self.assertTrue(any("--method DELETE" in c for c in gh))
@@ -479,12 +582,22 @@ class GithubCheckTests(unittest.TestCase):
         self.assertIn("no result", run.stdout)
 
 
+class GithubCheckUnmergeableTests(GithubCheckTests):
+    def test_a_pull_request_that_is_not_mergeable_still_serves_c17_but_not_d3(self):
+        _, calls = self.agentctl("github-check", "o/r", AGENT_GITHUB_CHECK_YES="1", GH_MERGEABLE="false")
+        inside = next(c for c in calls if "github-check-inside" in c)
+        self.assertIn("--pr  --tag", inside)          # nothing for D3
+        self.assertIn("--pr-opened 12", inside)       # but C17 can comment on it
+
+    test_it_refuses_a_repository_other_than_the_one_named = None
+    test_without_the_repository_typed_back_nothing_is_changed = None
+    test_it_tries_the_agent_token_in_one_sandbox_and_cleans_up = None
+
+
 class GithubCheckLongTests(GithubCheckTests):
-    def test_the_long_run_uses_one_write_sandbox_and_prepares_nothing(self):
+    def test_the_long_run_uses_one_sandbox_and_prepares_nothing(self):
         run, calls = self.agentctl("github-check", "o/r", "--long", "1", AGENT_GITHUB_CHECK_YES="1")
-        secrets = [c for c in calls if c.startswith("secret")]
-        self.assertEqual(len(secrets), 1)
-        self.assertIn("github-token-write", secrets[0])
+        self.assertEqual([Path(h).name for h in SbxTests.helpers(calls)], ["github-token"])
         inside = [c for c in calls if "github-check-inside" in c]
         self.assertEqual(len(inside), 1)
         self.assertIn("--phase long", inside[0])
@@ -505,7 +618,7 @@ class GithubCheckLongTests(GithubCheckTests):
 
     test_it_refuses_a_repository_other_than_the_one_named = None
     test_without_the_repository_typed_back_nothing_is_changed = None
-    test_it_tries_the_write_token_then_the_read_token_and_cleans_up = None
+    test_it_tries_the_agent_token_in_one_sandbox_and_cleans_up = None
 
 
 class GithubCheckCleanupTests(GithubCheckTests):
@@ -520,7 +633,7 @@ class GithubCheckCleanupTests(GithubCheckTests):
     # The inherited tests run once in the parent class.
     test_it_refuses_a_repository_other_than_the_one_named = None
     test_without_the_repository_typed_back_nothing_is_changed = None
-    test_it_tries_the_write_token_then_the_read_token_and_cleans_up = None
+    test_it_tries_the_agent_token_in_one_sandbox_and_cleans_up = None
 
 
 class SetupTests(unittest.TestCase):

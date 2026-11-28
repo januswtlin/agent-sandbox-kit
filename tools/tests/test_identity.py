@@ -124,8 +124,16 @@ class TokenRefreshTests(unittest.TestCase):
             apptoken.installation_token = saved
             del os.environ["AGENT_APP_ID"], os.environ["AGENT_APP_KEY"]
         self.assertEqual(seen["min_valid"], 58 * 60)
+        # Every token asks for the one permission set; there is nothing to choose.
+        self.assertEqual(seen["permissions"], profiles.TOKEN_PERMISSIONS)
+        self.assertNotIn("profile", seen)
         with self.assertRaises(SystemExit):
             cli.main(["app-token", "--repo", "o/r", "--min-valid-minutes", "59"])
+        import contextlib
+        import io
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
+            cli.main(["app-token", "--repo", "o/r", "--profile", "read"])
+        self.assertIn("--profile", err.getvalue())
 
     def test_within_its_margin_a_cached_token_is_reused(self):
         self.now = 1_800_000_000
@@ -223,16 +231,16 @@ class SandboxCheckTests(unittest.TestCase):
 
 
 class ProfileTests(unittest.TestCase):
-    def test_token_request_is_limited_to_one_repository_and_the_profile(self):
-        from agentctl import profiles
-        body = apptoken.request_body("acme/app", profiles.TOKEN_PERMISSIONS["read"])
-        self.assertEqual(body, {"repositories": ["app"], "permissions": {"contents": "read", "pull_requests": "write", "issues": "write"}})
-        self.assertEqual(profiles.TOKEN_PERMISSIONS["write"]["pull_requests"], "read")
-        read, write = profiles.TOKEN_PERMISSIONS["read"], profiles.TOKEN_PERMISSIONS["write"]
-        # One cache per repository, App and exact permission set.
-        self.assertNotEqual(apptoken.cache_path("o/r", "1", read), apptoken.cache_path("o/r", "1", write))
-        self.assertNotEqual(apptoken.cache_path("o/r", "1", read), apptoken.cache_path("o/s", "1", read))
-        self.assertNotEqual(apptoken.cache_path("o/r", "1", read), apptoken.cache_path("o/r", "1", {"contents": "read"}))
+    def test_token_request_is_limited_to_one_repository_and_the_permission_set(self):
+        perms = profiles.TOKEN_PERMISSIONS
+        body = apptoken.request_body("acme/app", perms)
+        self.assertEqual(body, {"repositories": ["app"], "permissions": {"contents": "write", "pull_requests": "write", "issues": "write"}})
+        # One cache per repository, App and exact permission set: a token cached under
+        # an older, different set is never handed out for this one.
+        old_write = {"contents": "write", "pull_requests": "read", "issues": "write"}
+        self.assertNotEqual(apptoken.cache_path("o/r", "1", perms), apptoken.cache_path("o/r", "1", old_write))
+        self.assertNotEqual(apptoken.cache_path("o/r", "1", perms), apptoken.cache_path("o/s", "1", perms))
+        self.assertNotEqual(apptoken.cache_path("o/r", "1", perms), apptoken.cache_path("o/r", "2", perms))
 
     def test_registries_are_not_in_the_base_allowlist(self):
         base = (ROOT / "sandbox/allowlist.txt").read_text()
@@ -241,12 +249,11 @@ class ProfileTests(unittest.TestCase):
         self.assertIn("registry.npmjs.org", build)
         self.assertIn("github.com", base)
 
-    def test_a_push_token_cannot_open_or_review_pull_requests_and_a_read_token_cannot_push(self):
-        self.assertEqual(profiles.TOKEN_PERMISSIONS["write"]["contents"], "write")
-        self.assertEqual(profiles.TOKEN_PERMISSIONS["write"]["pull_requests"], "read")
-        self.assertEqual(profiles.TOKEN_PERMISSIONS["read"]["contents"], "read")
-        self.assertNotIn("workflows", profiles.TOKEN_PERMISSIONS["write"])
-        self.assertNotIn("administration", profiles.TOKEN_PERMISSIONS["write"])
+    def test_one_token_profile_pushes_and_opens_pull_requests_and_nothing_more(self):
+        self.assertEqual(profiles.TOKEN_PERMISSIONS,
+                         {"contents": "write", "pull_requests": "write", "issues": "write"})
+        for never in ("workflows", "administration", "secrets", "statuses", "actions"):
+            self.assertNotIn(never, profiles.TOKEN_PERMISSIONS)
 
 
 if __name__ == "__main__":

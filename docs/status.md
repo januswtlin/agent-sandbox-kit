@@ -17,21 +17,24 @@ On one Mac with Docker Sandboxes (sbx) v0.54.1, November 2026. One machine is no
 | The token in the sandbox | The sbx proxy runs the host helper. `GH_TOKEN` in the VM is a placeholder: it has the shape of a real token (`ghs_`, 40 characters), but it matches none of the tokens the helper handed out. |
 | The network | github.com answers through the proxy. example.com and registry.npmjs.org are refused through the proxy. A direct connection around the proxy, to example.com or 1.1.1.1, is cut during the TLS handshake. |
 | `agentctl check` | Every `doctor --inside` check passes: no private host folder, a read-only host repository, no SSH or cloud credentials, no forwarded SSH agent, a placeholder token, blocked egress. |
-| The token on GitHub (`agentctl github-check`) | On a throwaway public repository with the three rulesets active. The `write` token pushes a branch, so the proxy swaps the placeholder for the real token. It cannot push a workflow file, set a commit status, change a repository setting, list secrets, open or review a pull request, or see any other repository. The `read` token cannot push and can review a pull request. |
-| The rulesets (`agentctl github-check`) | `main` refuses a push to the default branch. `main-merge` refuses a merge through the API with the agent's push token (HTTP 405, rule violation): GitHub treats the App's token as a non-admin. `tags` refuses a pushed tag, a tag named like the default branch and the deletion of a tag, while the admin creates a tag. |
+| The token on GitHub (`agentctl github-check`) | On a throwaway public repository with the three rulesets active. The agent token pushes a branch, so the proxy swaps the placeholder for the real token. It cannot push a workflow file, set a commit status, change a repository setting, list secrets, or see any other repository. |
+| The rulesets (`agentctl github-check`) | `main` refuses a push to the default branch. `main-merge` refuses a merge through the API with the agent token (HTTP 405, rule violation): GitHub treats the App's token as a non-admin. `tags` refuses a pushed tag, a tag named like the default branch and the deletion of a tag, while the admin creates a tag. |
 | Harness logins | A Claude Code login, made once inside a sandbox, and Codex's `sbx secret set openai --oauth` carry over to every later sandbox: `agentctl run --prompt` answered with Claude Code and with Codex, and `--agent` started Claude Code logged in. Inside the sandbox the Claude credential is a 26-character placeholder, not the token; logging in again does not change that. Codex runs with its own approvals and sandbox off (`approval: never`, `danger-full-access`), so the kit's limits are the only ones around it. |
 | Remote Control | `/remote-control` inside a sandbox fails with "Transport recovery exhausted (code 4094)" (the worker registration gets the placeholder) until sbx's `claude.remoteControl` is turned on; then it works from the phone. |
 | The sbx MCP gateway | An MCP server on the Mac, registered with `sbx mcp add`, is reachable from a sandbox started with `--static-mcp`: its tools appear under the gateway's name, and a call from inside one sandbox ran `agentctl check` on the Mac, which started and removed another sandbox (about a minute, within the tool call). |
 | A long run | A push after a 70-minute wait succeeded (C23): the proxy refreshed the token. The Mac did not sleep during that run. |
+| Ending a run | Closing the terminal window of an interactive `agentctl run` removes its sandbox (A20, A28). |
+| sbx's git mirrors | When sbx removes a sandbox, it removes the git remote it added to the host repository for it (`sandbox-NAME`) but keeps the `refs/sandboxes/NAME/...` mirrors of its branches. The kit now removes those itself: a run removes its own sandbox's refs after removing the sandbox, and `agentctl clean` removes those of sandboxes sbx no longer lists. |
 | Start time | About 10.7 s to a ready sandbox, of which `sbx create` takes 6.4 to 7.5 s. `AGENT_TIMING=1` prints each step. |
 
-Checklist items run so far: A27 (with `claude.remoteControl` on), A29, A30, A31 (github.com:22 answered; example.com did not resolve, so it tested nothing); C23 (without sleep); C24 (a known gap: the `read` token opened a pull request); D8; and earlier: the token half of A10 (by the comparison `agentctl check` makes; the search for private keys is not done yet); C3, C5, C8 (as a setting change), C9, C10, C11, C12, C17, C20, and D1 and D3 to D7, by `agentctl github-check`. C21 behaved as the known gap: the push token force-pushed its own branch. D2 did not test the ruleset: GitHub refuses to delete the default branch on its own.
+Checklist items run so far: A20, A28; A27 (with `claude.remoteControl` on), A29, A30, A31 (github.com:22 answered; example.com did not resolve, so it tested nothing); C23 (without sleep); D8; and earlier: the token half of A10 (by the comparison `agentctl check` makes; the search for private keys is not done yet); C3, C5, C8 (as a setting change), C9, C10, C11, and D1 and D3 to D7, by `agentctl github-check`. C21 behaved as the known gap: the agent token force-pushed its own branch. D2 did not test the ruleset: GitHub refuses to delete the default branch on its own.
 
 ## 2. Not yet verified
 
 The token on GitHub:
 
 - Whether the proxy's refresh keeps running while the Mac sleeps (C23's second half): close the lid during `agentctl github-check OWNER/REPO --long`.
+- C17 as it now reads, with the one token: opening a pull request and commenting on one. The runs above were made with the two tokens the kit had then.
 
 GitHub rulesets (checklist section D):
 
@@ -44,16 +47,15 @@ Harnesses:
 
 The Mac:
 
-- How the leftover sandbox reported once came to be left: closing the terminal window of an interactive run should remove it (A20, A28). `agentctl clean` on a real leftover.
+- `agentctl clean` on a real leftover sandbox.
 - Where sbx keeps the shared skills store, and that turning it off keeps a canary out of the sandbox (A13).
-
-- Whether sbx removes the git remote it adds to the host repository for each sandbox (`sandbox-NAME`) when the sandbox is removed.
 
 ## 3. Known limitations
 
 - The network probe cannot tell an origin's own 403 or 5xx from the proxy's refusal. A host that answers 403 for its own reasons looks blocked.
 - GitHub permissions are per repository, not per path. A token that can push can push any file in any branch it is allowed to.
-- A push token can merge a pull request through the API unless the `main-merge` ruleset, or an equivalent, is applied. With it applied, GitHub refused such a merge (section 1).
+- The agent token has one profile: contents, pull requests and issues write, in every run (decided November 2026). It replaced a push token that could not open pull requests and a `read` token that could not push. Runs on GitHub showed the split protected little: the `read` token opened a pull request anyway, and what stopped merges and tag changes was the rulesets (HTTP 405 from `main-merge`), not the token. An agent that opens pull requests needs pull requests write.
+- So the token can open, comment on, approve, close and edit pull requests and dismiss reviews, and can merge one through the API unless the `main-merge` ruleset, or an equivalent, is applied. With it applied, GitHub refused such a merge (section 1). Its approval may count toward the required approvals, even with code-owner review required; count it as worth nothing ([suggestions/github.md](suggestions/github.md)).
 - Cloud agent sessions are outside these controls (section 8 of the [guideline](guideline.md)).
 - The allowlist is not the whole network: sbx's own Claude Code and Codex kits allow more hosts in every sandbox of theirs. Seen in `sbx policy log`: platform.claude.com, claude.com, downloads.claude.ai, mcp-proxy.anthropic.com, the sbx MCP gateway, and deb.debian.org and dhi.io over plain HTTP (port 80) when a sandbox starts. Claude Code's telemetry host (http-intake.logs.us5.datadoghq.com) is refused. `sbx policy log` shows what each sandbox reached.
 - A rule for a host without a port opens every TCP port on it: github.com:22 answered with an SSH banner from inside a sandbox (A31).
@@ -73,7 +75,7 @@ The Mac:
 - Narrow the allowlist rules to port 443. It needs one more `AGENT_RESET_POLICY=1 agentctl setup`.
 - Clear errors from the token helper: "the App is not installed on OWNER/REPO" for a 404 and "the App id or key is wrong" for a 401, instead of a traceback. `agentctl run` asks for a token on the host before it creates a sandbox, and passes `--show-error` to `sbx secret set`.
 - For tools that build on the kit:
-  - a run without any GitHub token, for reviewers;
+  - a run that needs no GitHub access, with no GitHub token at all;
   - files written in the sandbox handed back to the host when the run ends;
   - a long-lived run that is ended explicitly;
   - creating and preparing a sandbox as a step of its own, apart from running in it, so that the next one can be ready ahead of time.

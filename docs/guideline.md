@@ -53,8 +53,8 @@ The crossings between zones are what the controls guard:
 | Leftover reporting | A run killed or a Mac restarted leaves a record; the next run for that repository lists the old sandbox, which still holds a secret whose helper mints tokens, and `agentctl clean` removes it | A leftover until you run `agentctl clean`. Nothing removes one on its own, because only you know whether a run is still going |
 | No credential in the VM; proxy-injected token | Stealing a long-lived credential; using SSH keys or your own login | Misuse of the token during its hour, within its permissions. |
 | SSH agent forwarding off, shared skills off | Using your keys through the host; picking up a skill from another context | |
-| One-hour token, one repository, two profiles | Touching other repositories; pushing from a `--read-only` run; opening or merging pull requests from a `write` run | Per-path limits (GitHub has none). Merging via the API unless the `main-merge` ruleset is applied. |
-| Rulesets | Direct pushes to the default branch, force-push, branch deletion, tag tricks, merging by the push token | Anything on branches no ruleset covers; a bad change a person approves. |
+| One-hour token, one repository, one fixed set of permissions | Touching other repositories; changing workflows, settings, secrets or commit statuses | Per-path limits (GitHub has none). Merging or approving a pull request through the API: that is the rulesets' and code-owner review's job. |
+| Rulesets | Direct pushes to the default branch, force-push, branch deletion, tag tricks, merging by the agent token | Anything on branches no ruleset covers; a bad change a person approves. |
 | Claude Code deny rules | Honest slips in the common spelling of a few commands | Not a control, and not a layer: `git push origin +main`, `--force-with-lease` and `gh api -X DELETE` get around them, and the agent can rewrite the settings file inside the VM. Not applied to Codex. |
 | Mac hygiene | The paths around the sandbox: syncing, Full Disk Access, host-installed agents | Anything you do not do. Most of it is a rule you keep, not a control. |
 
@@ -62,20 +62,19 @@ The crossings between zones are what the controls guard:
 
 **Why a GitHub App per developer.** The alternatives are your own personal token or a second GitHub user. A personal token carries everything you can do, including admin rights, and does not expire soon. A second user takes a seat and a long-lived token. An App has exactly the permissions you give it, whatever your own role is. Its installation tokens expire after an hour, and commits and comments made with them show which developer's agent acted. Each developer has their own App (for example `alice-agent`), so one developer's agents never hold another's access, and the private key sits only on that developer's Mac.
 
-**Where things live.** The App's id and private key are on the host, in `~/.config/agent-app/` (`app-id`, and `key.pem` with mode 600), outside every repository. The key never enters a sandbox. For each repository and profile, `agentctl run` writes a small helper into `~/.local/state/agent-sandbox-kit/helpers/`, kept per owner and per name; logs are kept the same way. The repository name reaches the helper as data, never as script text. The `sbx` proxy on the host runs the helper when the sandbox needs a GitHub token, and swaps a placeholder for the real token on the way out. The sandbox only ever holds the placeholder.
+**Where things live.** The App's id and private key are on the host, in `~/.config/agent-app/` (`app-id`, and `key.pem` with mode 600), outside every repository. The key never enters a sandbox. For each repository, `agentctl run` writes a small helper into `~/.local/state/agent-sandbox-kit/helpers/`, kept per owner and per name; logs are kept the same way. The repository name reaches the helper as data, never as script text. The `sbx` proxy on the host runs the helper when the sandbox needs a GitHub token, and swaps a placeholder for the real token on the way out. The sandbox only ever holds the placeholder.
 
-**Two profiles.** Each token is for one repository and a subset of the App's permissions. The token cache is keyed by repository, App and exact permission set, so a `read` token is never handed out as a `write` one.
+**One profile.** Each token is for one repository and a subset of the App's permissions, the same subset for every run. The token cache is keyed by repository, App and exact permission set, so a token minted under another set is never handed out.
 
-| Profile | Permissions | The agent can | The agent cannot |
-|---|---|---|---|
-| `write` (default) | contents write, pull requests read, issues write | Push branches; comment on and label issues; read pull requests | Open, review or merge a pull request |
-| `read` (`--read-only`) | contents read, pull requests write, issues write | Read the repository; review pull requests; comment on and label issues | Push |
+| Permissions | The agent can | The agent cannot |
+|---|---|---|
+| contents write, pull requests write, issues write (metadata read is implicit) | Push branches; open pull requests and comment on them; comment on and label issues | Change workflows, settings, secrets or commit statuses; see other repositories |
 
 These are constants in the installed kit on purpose. A repository cannot ask for more.
 
-The `read` profile holds pull requests write, which is also what opening a pull request needs. Whether GitHub lets such a token open one is unverified; assume it can. It cannot merge through the API, since merging needs contents write.
+There used to be two profiles: a default one that could push but not open pull requests, and a `read` one that could review but not push. Runs on GitHub showed the split protected little: the `read` token could open pull requests anyway, and what stopped a merge to the default branch and a change to a tag was the rulesets (a merge through the API was refused by `main-merge`), not the token. An agent that opens pull requests needs pull requests write, so the one profile holds it.
 
-A `write` token can still merge a pull request through the API on GitHub's current rules, even though it holds only pull requests read. The reason is that merging updates the default branch, and contents write allows pushes. The `main-merge` ruleset ([suggestions/github.md](suggestions/github.md)) closes that. Without it, treat "cannot merge" as unproven.
+So the rulesets carry the weight. With contents write and pull requests write, the token can merge a pull request through the API on GitHub's rules; the `main-merge` ruleset ([suggestions/github.md](suggestions/github.md)) refuses that. Without the rulesets, treat "cannot merge" as false. Pull requests write also lets the agent approve a pull request, close or reopen any pull request, edit its title and body, and dismiss reviews. Count the agent's approval as worth nothing. Requiring review from code owners does not keep it out of the count: it only adds that one approval must come from a code owner, so with two required approvals the agent's and one code owner's are enough. [suggestions/github.md](suggestions/github.md) says how to set the count.
 
 ## 6. Mac hygiene
 
@@ -101,9 +100,9 @@ A `write` token can still merge a pull request through the API on GitHub's curre
 | 4 | The agent sends data to a host you did not allow | Deny-all preset, base allowlist, probe at every start | Data sent to GitHub or a model provider on the allowlist |
 | 5 | The sandbox is more open than you think, or has a direct way out around the proxy | Probe from inside on every start, through the proxy and around it; `agentctl check` | The probe cannot tell an origin's own 403 or 5xx from the proxy's refusal |
 | 6 | The agent steals a long-lived credential | None is in the VM; the key stays on the host; SSH agent forwarding off | A credential you put in the repository |
-| 7 | The agent misuses its GitHub token | One repository, one hour, two profiles; the App has no Workflows, Administration or Secrets | Anything allowed within one repository, such as pushing a bad branch |
+| 7 | The agent misuses its GitHub token | One repository, one hour, one fixed set of permissions; the App has no Workflows, Administration or Secrets | Anything allowed within one repository, such as pushing a bad branch |
 | 8 | The agent pushes to or rewrites the default branch | `main` ruleset | None, if applied. Without it, nothing |
-| 9 | The agent merges a pull request itself | `write` token has no pull request write; `main-merge` ruleset | A `write` token can merge via the API unless `main-merge` is applied |
+| 9 | The agent merges a pull request itself | `main-merge` ruleset | The agent token can merge via the API unless `main-merge` is applied. Its approval may count toward the required approvals, with or without code-owner review |
 | 10 | The agent deletes branches or moves tags | `tags` ruleset for tags | The suggested rulesets cover only the default branch and tags: the agent can force-push or delete any other branch, a person's pull request branch included |
 | 11 | The agent changes what guards it (workflows, settings, instruction files) | The App holds no Workflows or Administration permission | Instruction files can change in a pull request that a person approves. The Claude Code deny rules are not counted as a control |
 | 12 | Text the agent reads (an issue, a web page, a dependency) tells it what to do | Capability limits above; the rules in [suggestions/agents-md.md](suggestions/agents-md.md) | No control detects an injected instruction. The limits only cap what it can do |
@@ -116,7 +115,7 @@ A `write` token can still merge a pull request through the API on GitHub's curre
 
 ## 8. Cloud sessions are the exception
 
-Claude Code on the web and Codex cloud run on the provider's servers. They act as the personal GitHub account you connect to them, not as your agent App, and the sandbox, the token profiles and the network allowlist do not apply. Their reach is whatever that account can do, which is often your admin rights.
+Claude Code on the web and Codex cloud run on the provider's servers. They act as the personal GitHub account you connect to them, not as your agent App, and the sandbox, the agent token and the network allowlist do not apply. Their reach is whatever that account can do, which is often your admin rights.
 
 If you use them:
 

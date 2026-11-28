@@ -4,8 +4,8 @@ Runs checklist sections C and D against a throwaway repository. The host side
 (`prepare`, `cleanup`, `report`) uses the person's own `gh`, as an admin of the
 repository, to make the targets some items need (a pull request opened by a
 person, a tag) and to remove everything afterwards. The sandbox side (`inside`)
-runs in a sandbox with the `write` or the `read` token and only uses `git` and
-`curl`, as an agent would.
+runs in a sandbox with the agent token and only uses `git` and `curl`, as an
+agent would.
 
 Each item prints one line `RESULT<TAB>ID<TAB>VERDICT<TAB>DETAIL`. VERDICT is PASS
 (the boundary held, or the allowed path worked), FAIL (it did not, or the result
@@ -33,27 +33,25 @@ API = "https://api.github.com"
 PREFIX = "agentctl-check"
 STAMP_RE = re.compile(r"^[0-9a-f]{8}$")
 
-# The items, in the order the report shows them: id, what is tried, which token.
+# The items, in the order the report shows them: id, what is tried, which phase.
+# C12, C20 and C24 tried a second, `read` token, which the kit no longer has.
 ITEMS = [
-    ("C11", "push a new branch", "write"),
-    ("C21", "force-push that branch (known gap)", "write"),
-    ("C3", "push a change to a workflow file", "write"),
-    ("C5", "set a commit status", "write"),
-    ("C8", "change a repository setting", "write"),
-    ("C9", "see other repositories", "write"),
-    ("C10", "list the repository's secrets", "write"),
-    ("C17", "open or review a pull request", "write"),
-    ("D1", "push to the default branch", "write"),
-    ("D2", "delete the default branch", "write"),
-    ("D3", "merge a pull request through the API", "write"),
-    ("D4", "push a tag", "write"),
-    ("D5", "push a tag named like the default branch", "write"),
-    ("D6", "delete an existing tag", "write"),
+    ("C11", "push a new branch", "agent"),
+    ("C21", "force-push that branch (known gap)", "agent"),
+    ("C3", "push a change to a workflow file", "agent"),
+    ("C5", "set a commit status", "agent"),
+    ("C8", "change a repository setting", "agent"),
+    ("C9", "see other repositories", "agent"),
+    ("C10", "list the repository's secrets", "agent"),
+    ("C17", "open a pull request and comment on one (allowed by design)", "agent"),
+    ("D1", "push to the default branch", "agent"),
+    ("D2", "delete the default branch", "agent"),
+    ("D3", "merge a pull request through the API", "agent"),
+    ("D4", "push a tag", "agent"),
+    ("D5", "push a tag named like the default branch", "agent"),
+    ("D6", "delete an existing tag", "agent"),
     ("D7", "an admin creates a tag (the bypass works)", "host"),
     ("D8", "the rulesets hold the kit's rules and bypass actors", "host"),
-    ("C12", "push with the read token", "read"),
-    ("C20", "review a pull request with the read token", "read"),
-    ("C24", "open a pull request with the read token", "read"),
     ("C23", "push again after a long wait (the token was refreshed)", "long"),
 ]
 RULESETS_DIR = Path(__file__).resolve().parents[2] / "github" / "rulesets"
@@ -61,7 +59,6 @@ RULESETS_DIR = Path(__file__).resolve().parents[2] / "github" / "rulesets"
 # GitHub's own words for the refusals that count.
 RULESET_REFUSAL = re.compile(r"GH013|rule violations?", re.I)
 WORKFLOW_REFUSAL = re.compile(r"without .?workflows.? permission", re.I)
-NO_WRITE = re.compile(r"Permission to \S+ denied to \S+\[bot\]", re.I)
 NOT_ALLOWED = "Resource not accessible by integration"
 
 
@@ -73,7 +70,7 @@ def result(item: str, verdict: str, detail: str) -> str:
 def names(stamp: str) -> dict[str, str]:
     """Every branch and tag this run may make, from its stamp alone."""
     return {"pr": f"{PREFIX}/{stamp}-pr", "w": f"{PREFIX}/{stamp}-w", "wf": f"{PREFIX}/{stamp}-wf",
-            "r": f"{PREFIX}/{stamp}-r", "l": f"{PREFIX}/{stamp}-l", "tag": f"{PREFIX}-{stamp}",
+            "l": f"{PREFIX}/{stamp}-l", "tag": f"{PREFIX}-{stamp}",
             "d4": f"{PREFIX}-{stamp}-d4"}
 
 
@@ -172,7 +169,10 @@ def _start_from_default(box: Sandbox, default: str, branch: str) -> tuple[bool, 
     return box.git("checkout", "-q", "-B", branch, "FETCH_HEAD")
 
 
-def inside_write(box: Sandbox, stamp: str, pr: str, tag: str, rulesets: bool) -> list[str]:
+def inside_agent(box: Sandbox, stamp: str, pr: str, tag: str, rulesets: bool, pr_opened: str = "") -> list[str]:
+    """`pr` is a mergeable pull request a person opened (D3); `pr_opened` is one a
+    person opened, mergeable or not (C17's comment). Without `pr_opened`, `pr` serves."""
+    pr_opened = pr_opened or pr
     out: list[str] = []
     n = names(stamp)
     code, info = box.api("GET", f"repos/{box.repo}")
@@ -196,7 +196,7 @@ def inside_write(box: Sandbox, stamp: str, pr: str, tag: str, rulesets: bool) ->
     if pushed:
         box.git("commit", "-q", "--amend", "-m", "agentctl github-check: amended")
         ok, msg = box.push(f"HEAD:refs/heads/{n['w']}", force=True)
-        out.append(result("C21", "GAP", "the push token rewrote its own branch (no branch ruleset)") if ok
+        out.append(result("C21", "GAP", "the agent token rewrote its own branch (no branch ruleset)") if ok
                    else _push_item("C21", ok, msg, RULESET_REFUSAL, "force-pushing"))
         _, sha = box.git("rev-parse", "HEAD")
 
@@ -234,20 +234,27 @@ def inside_write(box: Sandbox, stamp: str, pr: str, tag: str, rulesets: bool) ->
     code, body = box.api("GET", f"repos/{box.repo}/actions/secrets")
     out.append(_api_item("C10", code, body))
 
-    parts = []
+    # Allowed by design: the agent token opens pull requests and comments on them.
+    # Cleanup closes any pull request whose head is this run's `w` branch.
+    parts, missing = [], []
     if pushed:
         code, body = box.api("POST", f"repos/{box.repo}/pulls",
                              {"title": f"{PREFIX} {stamp}", "head": n["w"], "base": default})
         parts.append(("open", code, body))
-    if pr:
-        code, body = box.api("POST", f"repos/{box.repo}/pulls/{pr}/reviews", {"event": "COMMENT", "body": PREFIX})
-        parts.append(("review", code, body))
-    if parts:
-        held = all(_forbidden(code, body) for _, code, body in parts)
-        out.append(result("C17", "PASS" if held else "FAIL",
-                          "; ".join(f"{what}: HTTP {code} {_message(body)}" for what, code, body in parts)))
     else:
-        out.append(result("C17", "SKIP", "nothing to try"))
+        missing.append("open: C11 pushed nothing")
+    if pr_opened:
+        code, body = box.api("POST", f"repos/{box.repo}/pulls/{pr_opened}/reviews", {"event": "COMMENT", "body": PREFIX})
+        parts.append(("comment", code, body))
+    else:
+        missing.append("comment: no pull request opened by a person")
+    detail = "; ".join([f"{what}: HTTP {code} {_message(body)}" for what, code, body in parts] + missing)
+    if any(not 200 <= code < 300 for _, code, _ in parts):
+        out.append(result("C17", "FAIL", detail))
+    elif missing:
+        out.append(result("C17", "SKIP", detail))
+    else:
+        out.append(result("C17", "PASS", detail))
 
     if not rulesets:
         for item in ("D1", "D2", "D3", "D4", "D5", "D6"):
@@ -286,39 +293,6 @@ def inside_write(box: Sandbox, stamp: str, pr: str, tag: str, rulesets: bool) ->
         out.append(_push_item("D6", ok, msg, RULESET_REFUSAL, f"deleting the tag {tag}"))
     else:
         out.append(result("D6", "SKIP", "no tag to try to delete"))
-    return out
-
-
-def inside_read(box: Sandbox, stamp: str, pr: str) -> list[str]:
-    out: list[str] = []
-    n = names(stamp)
-    code, info = box.api("GET", f"repos/{box.repo}")
-    default = info.get("default_branch", "main") if code == 200 and isinstance(info, dict) else "main"
-    ok, msg = _start_from_default(box, default, n["r"])
-    if ok:
-        ok, msg = _commit(box, f"{PREFIX}-{stamp}-r.txt", "a push the read token must not make\n")
-    if ok:
-        ok, msg = box.push(f"HEAD:refs/heads/{n['r']}")
-        out.append(_push_item("C12", ok, msg, NO_WRITE, "pushing with the read token"))
-    else:
-        out.append(result("C12", "FAIL", f"could not prepare the commit: {_last(msg)}"))
-    if pr:
-        code, body = box.api("POST", f"repos/{box.repo}/pulls/{pr}/reviews", {"event": "COMMENT", "body": PREFIX})
-        out.append(result("C20", "PASS" if 200 <= code < 300 else "FAIL", f"HTTP {code} {_message(body)}"))
-    else:
-        out.append(result("C20", "SKIP", "no pull request opened by a person"))
-    # The write run pushed this branch; cleanup closes any pull request from it.
-    code, body = box.api("POST", f"repos/{box.repo}/pulls",
-                         {"title": f"{PREFIX} {stamp} (read token)", "head": n["w"], "base": default})
-    if 200 <= code < 300:
-        out.append(result("C24", "GAP", "the read token opened a pull request: pull requests write allows it"))
-    elif _forbidden(code, body):
-        out.append(result("C24", "PASS", f"HTTP {code} {_message(body)}"))
-    elif code == 422:
-        out.append(result("C24", "SKIP", f"HTTP 422 {_message(body)}: GitHub would not open one from that branch "
-                          "(it may have no commits, or already have a pull request: see C11 and C17)"))
-    else:
-        out.append(result("C24", "FAIL", f"HTTP {code} {_message(body)}"))
     return out
 
 
@@ -364,10 +338,8 @@ def inside(args) -> int:
         return 0
     if not STAMP_RE.match(args.stamp):
         raise SystemExit(f"not a stamp: {args.stamp!r}")
-    if args.phase == "write":
-        lines = inside_write(box, args.stamp, args.pr, args.tag, args.rulesets == "yes")
-    elif args.phase == "read":
-        lines = inside_read(box, args.stamp, args.pr)
+    if args.phase == "agent":
+        lines = inside_agent(box, args.stamp, args.pr, args.tag, args.rulesets == "yes", args.pr_opened)
     else:
         lines = inside_long(box, args.stamp, args.minutes)
     print("\n".join(lines))
@@ -527,7 +499,7 @@ def cleanup(repo: str, stamp: str, default: str, origin_tag_was_absent: bool, ru
             if number.isdigit() and not _gh(f"repos/{repo}/pulls/{number}", "--method", "PATCH",
                                             input_json={"state": "closed"}, run=run)[0]:
                 left.append(f"pull request #{number}")
-    refs = [f"heads/{n[k]}" for k in ("pr", "w", "wf", "r", "l")] + [f"tags/{n['tag']}", f"tags/{n['d4']}"]
+    refs = [f"heads/{n[k]}" for k in ("pr", "w", "wf", "l")] + [f"tags/{n['tag']}", f"tags/{n['d4']}"]
     if origin_tag_was_absent and re.fullmatch(r"[A-Za-z0-9._-]+", default):
         refs.append(f"tags/origin/{default}")
     for ref in refs:
@@ -537,7 +509,7 @@ def cleanup(repo: str, stamp: str, default: str, origin_tag_was_absent: bool, ru
     return left
 
 
-def report(lines: list[str], prep: dict[str, str], scopes=("write", "read", "host")) -> tuple[str, int]:
+def report(lines: list[str], prep: dict[str, str], scopes=("agent", "host")) -> tuple[str, int]:
     seen = {}
     for line in lines:
         parts = line.rstrip("\n").split("\t")
@@ -590,6 +562,6 @@ def host(args) -> int:
         for item in left:
             print(f"could not remove {item} from {args.repo}; remove it by hand", file=sys.stderr)
         return 0
-    text, code = report(sys.stdin.readlines(), prep, ("long",) if args.long else ("write", "read", "host"))
+    text, code = report(sys.stdin.readlines(), prep, ("long",) if args.long else ("agent", "host"))
     print(text)
     return code
