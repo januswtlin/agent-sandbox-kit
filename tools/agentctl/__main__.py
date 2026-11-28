@@ -3,6 +3,7 @@
     agentctl setup                  once per Mac: lock Docker Sandboxes down, install the token helper
     agentctl run [HARNESS] ...      a fresh sandbox for the repository you are in, removed afterwards
     agentctl check [HARNESS]        a fresh sandbox that checks its own boundary, removed afterwards
+    agentctl github-check OWNER/REPO   what the token can do on GitHub, on a throwaway repository
     agentctl clean                  remove sandboxes earlier runs of this repository left behind
     agentctl doctor                 check this Mac's hygiene
     agentctl app-token              print a short-lived token of your agent GitHub App
@@ -17,7 +18,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import apptoken, docs, doctor, profiles
+from . import apptoken, docs, doctor, githubcheck, profiles
 
 KIT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -97,10 +98,28 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     # `run` and `check` take their options in the sandbox script; argparse would try
     # to read an option such as --prompt as its own.
-    if argv and argv[0] in ("run", "check", "clean"):
+    if argv and argv[0] in ("run", "check", "clean", "github-check"):
         return _script("sandbox/sbx.sh", argv)
     parser = argparse.ArgumentParser(prog="agentctl", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("github-check-inside", help=argparse.SUPPRESS)   # run by `github-check` in a sandbox
+    p.add_argument("--phase", choices=["write", "read"], required=True)
+    p.add_argument("--repo", required=True)
+    p.add_argument("--stamp", required=True)
+    p.add_argument("--dir", default="")
+    p.add_argument("--pr", default="")
+    p.add_argument("--tag", default="")
+    p.add_argument("--rulesets", choices=["yes", "no"], default="no")
+    p.set_defaults(func=githubcheck.inside)
+
+    p = sub.add_parser("github-check-host", help=argparse.SUPPRESS)     # run by `github-check` on the host
+    p.add_argument("action", choices=["prepare", "cleanup", "report"])
+    p.add_argument("--repo", required=True)
+    p.add_argument("--stamp", default="")
+    p.add_argument("--pr", default="")
+    p.add_argument("--prep-file", default="", help="the key=value lines prepare printed, for report")
+    p.set_defaults(func=githubcheck.host)
 
     p = sub.add_parser("setup", help="once per Mac: lock Docker Sandboxes down and install the token helper")
     p.set_defaults(func=cmd_setup)

@@ -71,6 +71,7 @@ Inferred from sbx's output, not confirmed:
 
 ## 4. Planned
 
+- Run `agentctl github-check` on a throwaway repository. It is new and has only run against a fake sbx and a fake GitHub.
 - Narrow the allowlist rules to port 443. It needs one more `AGENT_RESET_POLICY=1 agentctl setup`.
 - Clear errors from the token helper: "the App is not installed on OWNER/REPO" for a 404 and "the App id or key is wrong" for a 401, instead of a traceback. `agentctl run` asks for a token on the host before it creates a sandbox, and passes `--show-error` to `sbx secret set`.
 - For tools that build on the kit:

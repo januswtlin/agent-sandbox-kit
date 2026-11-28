@@ -71,6 +71,7 @@ Mac：
 
 ## 4. 預定
 
+- 在拋棄式 repo 上執行 `agentctl github-check`。它是新的，目前只在模擬的 sbx 與模擬的 GitHub 上跑過。
 - 把 allowlist 規則收窄到 port 443。需要再執行一次 `AGENT_RESET_POLICY=1 agentctl setup`。
 - token helper 的錯誤訊息要清楚：404 時說「the App is not installed on OWNER/REPO」，401 時說「the App id or key is wrong」，而不是印出 traceback。`agentctl run` 在建立 sandbox 之前先在 host 上要一個 token，並對 `sbx secret set` 加上 `--show-error`。
 - 給建在 kit 之上的工具：
