@@ -168,6 +168,15 @@ class InsideTests(unittest.TestCase):
         self.assertEqual(read(FakeGitHub(scope="read")), {"C12": "PASS", "C20": "PASS"})
         self.assertEqual(read(FakeGitHub(holds=False, scope="read")), {"C12": "FAIL", "C20": "FAIL"})
         self.assertEqual(read(FakeGitHub(scope="read", push_error="fatal: unable to connect"))["C12"], "FAIL")
+        # A 403 from the sandbox's proxy is not GitHub refusing the read token.
+        self.assertEqual(read(FakeGitHub(scope="read", push_error="fatal: unable to access: The requested URL returned error: 403"))["C12"], "FAIL")
+
+    def test_a_repository_named_after_workflows_does_not_pass_c3(self):
+        github = FakeGitHub()
+        real_push = github.push
+        github.push = lambda args: (FakeGitHub.done(1, "error: failed to push some refs to 'https://github.com/o/workflow-tests'")
+                                    if args[-1].endswith("-wf") else real_push(args))
+        self.assertEqual(self.write(github)["C3"], "FAIL")
 
 
 class HostTests(unittest.TestCase):
@@ -190,12 +199,16 @@ class HostTests(unittest.TestCase):
 
     def test_prepare_opens_a_mergeable_pull_request_and_a_tag(self):
         run, _ = self.gh({".permissions.admin": (True, "true"), ".default_branch": (True, "main"),
-                          "rulesets": (True, "main main-merge tags"), "tags/origin/main": (False, "HTTP 404"),
+                          "rulesets": (True, "main main-merge tags"), "tags/origin/main": (False, "gh: Not Found (HTTP 404)"),
                           ".object.sha": (True, "a" * 40), "pulls --method POST": (True, "12"),
                           ".mergeable": (True, "true")})
         found = gc.prepare(REPO, "0000000a", run=run, sleep=lambda s: None)
         self.assertEqual((found["rulesets"], found["pr"], found["tag"], found["d7"], found["origin_tag"]),
                          ("yes", "12", "agentctl-check-0000000a", "PASS", "absent"))
+
+    def test_a_failed_lookup_does_not_mark_the_origin_tag_absent(self):
+        run, _ = self.gh({".permissions.admin": (True, "true"), "tags/origin/main": (False, "gh: HTTP 502")})
+        self.assertEqual(gc.prepare(REPO, "0000000a", run=run, sleep=lambda s: None)["origin_tag"], "present")
 
     def test_a_pull_request_that_never_becomes_mergeable_is_not_used(self):
         run, _ = self.gh({".permissions.admin": (True, "true"), ".default_branch": (True, "main"),

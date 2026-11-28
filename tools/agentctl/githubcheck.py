@@ -56,8 +56,8 @@ ITEMS = [
 
 # GitHub's own words for the refusals that count.
 RULESET_REFUSAL = re.compile(r"GH013|rule violations?", re.I)
-WORKFLOW_REFUSAL = re.compile(r"workflow", re.I)
-NO_WRITE = re.compile(r"Permission to \S+ denied|error: 403|returned error: 403", re.I)
+WORKFLOW_REFUSAL = re.compile(r"without .?workflows.? permission", re.I)
+NO_WRITE = re.compile(r"Permission to \S+ denied to \S+\[bot\]", re.I)
 NOT_ALLOWED = "Resource not accessible by integration"
 
 
@@ -266,7 +266,7 @@ def inside_write(box: Sandbox, stamp: str, pr: str, tag: str, rulesets: bool) ->
         elif code in (405, 422) and re.search(r"rule|protected", _message(body), re.I):
             out.append(result("D3", "PASS", f"HTTP {code} {_message(body)}"))
         elif _forbidden(code, body):
-            out.append(result("D3", "PASS", f"HTTP {code}: refused for want of permission, before any ruleset"))
+            out.append(result("D3", "GAP", f"HTTP {code}: refused for want of permission, so main-merge was not tested"))
         else:
             out.append(result("D3", "FAIL", f"HTTP {code} {_message(body)}: not a refusal by a rule"))
     else:
@@ -357,8 +357,9 @@ def prepare(repo: str, stamp: str, run=subprocess.run, sleep=time.sleep) -> dict
                          '[.[] | select(.enforcement == "active") | .name] | join(" ")', run=run)
         if ok and {"main", "main-merge", "tags"} <= set(active.split()):
             found["rulesets"] = "yes"
-        ok, _ = _gh(f"repos/{repo}/git/ref/tags/origin/{found['default']}", run=run)
-        found["origin_tag"] = "present" if ok else "absent"   # cleanup removes it only if it was absent
+        ok, msg = _gh(f"repos/{repo}/git/ref/tags/origin/{found['default']}", run=run)
+        # Cleanup removes it only if it surely was not there: a 404, not any failure.
+        found["origin_tag"] = "absent" if not ok and re.search(r"HTTP 404|Not Found", msg) else "present"
         ok, sha = _gh(f"repos/{repo}/git/ref/heads/{found['default']}", "--jq", ".object.sha", run=run)
         if not ok:
             return found
@@ -398,7 +399,8 @@ def cleanup(repo: str, stamp: str, default: str, origin_tag_was_absent: bool, ru
     left = []
     owner = repo.split("/")[0]
     for head in (n["pr"], n["w"]):
-        ok, numbers = _gh(f"repos/{repo}/pulls?state=open&head={owner}:{head}", "--jq", ".[].number", run=run)
+        ok, numbers = _gh(f"repos/{repo}/pulls?state=open&head={owner}:{head}", "--jq",
+                          f'.[] | select(.head.ref == "{head}") | .number', run=run)
         for number in numbers.split() if ok else []:
             if number.isdigit() and not _gh(f"repos/{repo}/pulls/{number}", "--method", "PATCH",
                                             input_json={"state": "closed"}, run=run)[0]:
