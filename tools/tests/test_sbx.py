@@ -3,17 +3,20 @@ import shutil
 import tarfile
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
 # Logs every call; `ls` lists nothing; `exec` answers the network probes the way a
-# deny-all sandbox would (SBX_DIRECT: the answer to a probe around the proxy);
+# deny-all sandbox would (SBX_DIRECT: the answer to a probe around the proxy,
+# SBX_PROXIED: to a probe of a host no rule allows);
 # SBX_FAIL names one subcommand that fails (or `reset`); SBX_POLICY: a file holding the policy state.
 FAKE_SBX = r"""#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$SBX_LOG"
 [ "$1" = --no-input ] && shift
+if [ "$1" = secret ] && [ -n "${SBX_SLOW_SECRET:-}" ]; then sleep "$SBX_SLOW_SECRET"; echo secret-done >> "$SBX_LOG"; fi
 # Policy state: SBX_POLICY (a file) holds the preset and the global allow count.
 if [ "$1" = policy ] && [ -n "${SBX_POLICY:-}" ]; then
   preset=""; count=0; [ -s "$SBX_POLICY" ] && read -r preset count < "$SBX_POLICY"
@@ -33,12 +36,22 @@ fi
 case "$1" in
   ls) [ -n "${SBX_LIST:-}" ] && printf '%s\n' $SBX_LIST; exit 0 ;;
   exec)
-    url=""; direct=0
-    for arg in "$@"; do case "$arg" in https://*) url="$arg" ;; direct) direct=1 ;; esac; done
-    if [ -n "$url" ]; then
-      if [ "$direct" = 1 ]; then echo "${SBX_DIRECT:-NONE}"
-      elif [ "$url" = https://github.com/ ]; then echo "HTTP 200"
-      else echo NONE; fi
+    probing=0; i=0
+    for arg in "$@"; do
+      if [ "$probing" = 1 ]; then
+        i=$((i + 1))
+        case "$arg" in
+          direct:https://1.1.1.1/) r="${SBX_DIRECT_ADDR:-${SBX_DIRECT:-NONE}}" ;;
+          direct:*) r="${SBX_DIRECT:-NONE}" ;;
+          proxy:https://github.com/) r="${SBX_GITHUB:-HTTP 200}" ;;
+          proxy:*) r="${SBX_PROXIED:-NONE}" ;;
+        esac
+        [ "${SBX_PROBE_DROP:-}" = "$i" ] || [ -n "${SBX_PROBE_EMPTY:-}" ] || printf '%s\t%s\n' "$i" "$r"
+      fi
+      [ "$arg" = agentctl-probe ] && probing=1
+    done
+    if [ "$probing" = 1 ]; then
+      [ -n "${SBX_PROBE_NOISE:-}" ] && printf '%s\n' "$SBX_PROBE_NOISE"
       exit 0
     fi
     [ "${SBX_FAIL:-}" = exec ] && exit 1
@@ -112,6 +125,92 @@ class SbxTests(unittest.TestCase):
         self.assertTrue(any("registry.npmjs.org" in c and "--sandbox" in c for c in calls if c.startswith("policy")))
         self.assertTrue(any(c.endswith("-- exec look") for c in calls if c.startswith("run")))
         self.assertFalse(any(c.startswith("cp") for c in calls))  # deny rules are for Claude Code only
+
+    def test_all_network_probes_run_in_one_exec(self):
+        run, calls = self.agentctl("run", "--prompt", "x")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        # The logged call spans lines (its script does); the probe list is on its last.
+        probes = [c for c in calls if "agentctl-probe" in c]
+        self.assertEqual(len(probes), 1)
+        self.assertEqual(sum(c.startswith("exec ") and "sh -c" in c for c in calls), 1)  # only the probe exec
+        for spec in ("proxy:https://github.com/", "proxy:https://example.com/", "proxy:https://registry.npmjs.org/",
+                     "direct:https://example.com/", "direct:https://1.1.1.1/"):
+            self.assertIn(spec, probes[0])
+
+    def test_a_host_no_rule_allows_that_answers_stops_the_run(self):
+        run, calls = self.agentctl("run", "--prompt", "x", SBX_PROXIED="HTTP 200")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("which no rule of this project allows", run.stderr)
+        self.assertEqual(self.verbs(calls)[-1], "rm")
+
+    def test_each_probe_verdict_that_must_stop_a_run_does(self):
+        cases = [
+            ({"SBX_GITHUB": "NONE"}, "did not answer"),              # the allowlist does not work
+            ({"SBX_DIRECT_ADDR": "HTTP 200"}, "without the proxy"),  # only the address escapes
+            ({"SBX_PROBE_DROP": "5"}, "network probes"),             # a result went missing
+            ({"SBX_PROBE_EMPTY": "1"}, "did not answer"),            # the probe exec printed nothing
+        ]
+        for env, message in cases:
+            with self.subTest(env=env):
+                run, calls = self.agentctl("run", "--prompt", "x", **env)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(message, run.stderr)
+                self.assertEqual(self.verbs(calls)[-1], "rm")
+                self.log.unlink()
+
+    def test_noise_from_sbx_cannot_shift_a_verdict(self):
+        # An extra line that looks like a result for github.com must not be taken for one.
+        run, _ = self.agentctl("run", "--prompt", "x", SBX_PROBE_NOISE="HTTP 200", SBX_DIRECT_ADDR="HTTP 200")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("without the proxy", run.stderr)
+        run, _ = self.agentctl("run", "--prompt", "x", SBX_PROBE_NOISE="warning: something")
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_skipping_the_probe_never_covers_an_escape_or_a_missing_result(self):
+        # Skipping covers a sandbox that cannot run probes at all, nothing else.
+        for env, message in (({"SBX_DIRECT_ADDR": "HTTP 200"}, "without the proxy"),
+                             ({"SBX_PROBE_DROP": "5"}, "network probes")):
+            with self.subTest(env=env):
+                run, _ = self.agentctl("run", "--prompt", "x", AGENT_SKIP_NETWORK_PROBE="1", **env)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(message, run.stderr)
+
+    def test_a_failed_token_or_settings_step_still_stops_the_start(self):
+        for verb, message in (("secret", "no GitHub token"), ("cp", "Claude Code settings")):
+            with self.subTest(verb=verb):
+                run, calls = self.agentctl("run", "--prompt", "x", SBX_FAIL=verb)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(message, run.stderr)
+                self.assertNotIn("run", self.verbs(calls))   # the agent never started
+                self.assertEqual(self.verbs(calls)[-1], "rm")
+                self.log.unlink()
+
+    def test_a_start_stopped_by_the_probes_stops_the_token_step_before_removal(self):
+        # A slow `secret set` must not outlive a start the probes stopped.
+        run, _ = self.agentctl("run", "--prompt", "x", SBX_DIRECT="HTTP 200", SBX_SLOW_SECRET="2")
+        self.assertNotEqual(run.returncode, 0)
+        time.sleep(3)   # long enough for a step left running to finish
+        calls = self.log.read_text().splitlines()
+        self.assertNotIn("secret-done", calls)
+        self.assertEqual(self.verbs(calls)[-1], "rm")
+
+    def test_build_rules_are_in_place_before_the_token_and_settings_start(self):
+        _, calls = self.agentctl("run", "--build-network", "--prompt", "x")
+        last_rule = max(i for i, c in enumerate(calls) if c.startswith("policy allow network") and "--sandbox" in c)
+        self.assertLess(last_rule, next(i for i, c in enumerate(calls) if c.startswith("secret")))
+
+    def test_with_build_network_the_registry_is_not_expected_to_be_blocked(self):
+        _, calls = self.agentctl("run", "--build-network", "--prompt", "x")
+        probe = next(c for c in calls if "agentctl-probe" in c)
+        self.assertNotIn("registry.npmjs.org", probe)
+
+    def test_timing_is_reported_only_when_asked(self):
+        run, _ = self.agentctl("run", "--prompt", "x")
+        self.assertNotIn("timing:", run.stderr)
+        run, _ = self.agentctl("run", "--prompt", "x", AGENT_TIMING="1")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        for step in ("sbx create", "network probes", "secret set", "sandbox ready"):
+            self.assertIn(step, run.stderr)
 
     def test_by_default_a_run_opens_a_shell_in_the_sandbox_and_removes_it_afterwards(self):
         run, calls = self.agentctl("run", "codex")
