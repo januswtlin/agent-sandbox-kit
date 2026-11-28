@@ -1,4 +1,6 @@
 import os
+import shutil
+import tarfile
 import subprocess
 import tempfile
 import unittest
@@ -26,6 +28,7 @@ if [ "$1" = policy ] && [ -n "${SBX_POLICY:-}" ]; then
 fi
 if [ "$1" = cp ] && [ -n "${SBX_CP_MODES:-}" ]; then
   python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$2" >> "$SBX_CP_MODES"
+  cp "$2" "$SBX_CP_MODES.tar"
 fi
 case "$1" in
   ls) [ -n "${SBX_LIST:-}" ] && printf '%s\n' $SBX_LIST; exit 0 ;;
@@ -261,6 +264,31 @@ class CheckTests(unittest.TestCase):
         self.assertTrue(any(c.startswith("cp ") and "agentctl-tools.tar" in c for c in calls))
         mode = int(modes.read_text().split()[-1], 8)
         self.assertTrue(mode & 0o004, oct(mode))
+
+    def test_a_read_only_installed_kit_still_gives_a_bundle_the_agent_can_unpack(self):
+        # As install.sh leaves it: directories 0555, files 0444.
+        kit = self.tmp / "kit"
+        shutil.copytree(ROOT, kit, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        for path in sorted(kit.rglob("*"), reverse=True):
+            if not path.is_symlink():
+                path.chmod(0o555 if path.is_dir() or os.access(path, os.X_OK) else 0o444)
+        kit.chmod(0o555)
+        modes = self.tmp / "modes"
+        try:
+            run = subprocess.run(["python3", "-I", str(kit / "tools/run.py"), "check"], cwd=self.repo,
+                                 env=dict(self.env, SBX_CP_MODES=str(modes)), capture_output=True, text=True)
+        finally:
+            for path in [kit, *kit.rglob("*")]:
+                if not path.is_symlink():
+                    path.chmod(0o755)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        with tarfile.open(f"{modes}.tar") as bundle:
+            members = bundle.getmembers()
+        self.assertIn("tools/run.py", [m.name for m in members])
+        for m in members:
+            self.assertTrue(m.mode & 0o200, f"{m.name} {oct(m.mode)}")   # the owner can write
+            self.assertTrue(m.mode & 0o004, f"{m.name} {oct(m.mode)}")   # anyone can read
+        self.assertFalse([m.name for m in members if "/tests/" in m.name or "__pycache__" in m.name])
 
 
 class SetupTests(unittest.TestCase):

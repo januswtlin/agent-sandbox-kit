@@ -471,13 +471,18 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
     start "$harness" read base "$here/claude-settings.json" check
     # The checks run from a copy of the kit's tools put into the sandbox, so they
     # look at the boundary as the agent sees it.
-    # mktemp makes the file 0600, and `sbx cp` appears to keep that mode: inside the
-    # VM the agent user could not read it ("tar: Cannot open: Permission denied" on
-    # sbx v0.54.1). The bundle holds only the kit's public tools.
-    bundle="$(mktemp)"
-    if ! { tar -C "$kit" -cf "$bundle" tools && chmod 644 "$bundle" && sbx cp "$bundle" "$name:/tmp/agentctl-tools.tar"; }; then
-      rm -f "$bundle"; die "could not copy the kit's tools into $name."
+    # Two modes stop the agent user inside the VM from unpacking it, both seen on
+    # sbx v0.54.1: mktemp makes the bundle 0600, and `sbx cp` appears to keep that;
+    # and the installed kit is read-only (directories 0555), so tar would recreate a
+    # directory the agent cannot write into. Pack a writable copy instead. The bundle
+    # holds only the kit's public tools.
+    bundle="$(mktemp)"; stage="$(mktemp -d)"
+    if ! { cp -R "$kit/tools" "$stage/tools" && rm -rf "$stage/tools/tests" && find "$stage/tools" -name __pycache__ -prune -exec rm -rf {} + \
+           && chmod -R u+w,go+rX "$stage/tools" && tar -C "$stage" -cf "$bundle" tools && chmod 644 "$bundle" \
+           && sbx cp "$bundle" "$name:/tmp/agentctl-tools.tar"; }; then
+      rm -rf "$bundle" "$stage"; die "could not copy the kit's tools into $name."
     fi
+    rm -rf "$stage"
     rm -f "$bundle"
     status=0
     sbx exec "$name" -- sh -c 'mkdir -p /tmp/agentctl && tar -xf /tmp/agentctl-tools.tar -C /tmp/agentctl && python3 -I /tmp/agentctl/tools/run.py doctor --inside' || status=$?
