@@ -60,7 +60,8 @@ def cmd_app_token(args) -> int:
         print(f"not a repository name: {args.repo!r}", file=sys.stderr)
         return 1
     print(apptoken.installation_token(app_id, key, args.repo, profile=args.profile,
-                                      permissions=profiles.TOKEN_PERMISSIONS[args.profile]))
+                                      permissions=profiles.TOKEN_PERMISSIONS[args.profile],
+                                      min_valid=args.min_valid_minutes * 60))
     return 0
 
 
@@ -113,6 +114,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--app-id")
     p.add_argument("--key", help="path to the App's private key")
     p.add_argument("--repo", required=True, help="owner/name")
+    p.add_argument("--min-valid-minutes", type=int, default=5, choices=range(1, 59), metavar="1-58",
+                   help="reuse a cached token only if it stays valid this much longer (default 5)")
     p.add_argument("--profile", choices=sorted(profiles.TOKEN_PERMISSIONS), default="write",
                    help="write (push branches) or read (cannot push)")
     p.set_defaults(func=cmd_app_token)

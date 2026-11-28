@@ -85,6 +85,15 @@ class SbxTests(unittest.TestCase):
         self.assertTrue(any(c.endswith("-- -p do it") for c in calls if c.startswith("run")))
         self.assertFalse(list((self.tmp / "state").rglob("*.created")))
 
+    def test_the_helper_asks_for_a_token_that_outlasts_the_proxys_refresh_interval(self):
+        _, calls = self.agentctl("run", "--prompt", "x")
+        secret = next(c for c in calls if c.startswith("secret"))
+        refresh = int(secret.split("--refresh ")[1].split()[0].rstrip("m"))
+        helper = Path(secret.split("--command ")[1].split()[0]).read_text()
+        min_valid = int(helper.split("--min-valid-minutes ")[1].split()[0])
+        self.assertGreater(min_valid, refresh)
+        self.assertLess(min_valid, 60)
+
     def test_two_runs_never_share_a_sandbox(self):
         self.agentctl("run", "--prompt", "one")
         _, calls = self.agentctl("run", "--prompt", "two")

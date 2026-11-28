@@ -48,6 +48,18 @@ conf="${AGENT_APP_DIR:-$HOME/.config/agent-app}"
 state="${XDG_STATE_HOME:-$HOME/.local/state}/agent-sandbox-kit"
 
 die() { echo "$*" >&2; exit 1; }
+
+# How often the sbx proxy asks the host helper for a fresh GitHub token, and how long
+# a token the helper hands out must still be valid. A token lives 60 minutes and the
+# proxy keeps the one it got until it asks again, so the second must be larger than
+# the first: otherwise a token cached at the last request would expire in between.
+# The difference (13 minutes) is the slack for a late refresh plus the Mac's clock
+# running behind GitHub's. The minimum must stay below GitHub's 60-minute lifetime:
+# a freshly minted token is always handed out, a cached one only above the minimum.
+TOKEN_REFRESH_MINUTES=45
+TOKEN_MIN_VALID_MINUTES=58
+[ "$TOKEN_MIN_VALID_MINUTES" -gt "$TOKEN_REFRESH_MINUTES" ] && [ "$TOKEN_MIN_VALID_MINUTES" -le 58 ] \
+  || die "TOKEN_MIN_VALID_MINUTES must be above TOKEN_REFRESH_MINUTES and at most 58"
 need_sbx() { command -v sbx >/dev/null || die "sbx not found. Install Docker Sandboxes first: https://docs.docker.com/ai/sandboxes/"; }
 
 # The kit's own tooling, isolated from the current directory and from PYTHONPATH.
@@ -118,7 +130,7 @@ here="\$(cd "\$(dirname "\$0")" && pwd)"
 IFS= read -r repo < "\$here/repository"
 cd /
 export AGENT_APP_ID="\$(cat "$conf/app-id")" AGENT_APP_KEY="$conf/key.pem"
-exec "$py" -I "$kit/tools/run.py" app-token --repo "\$repo" --profile $scope
+exec "$py" -I "$kit/tools/run.py" app-token --repo "\$repo" --profile $scope --min-valid-minutes $TOKEN_MIN_VALID_MINUTES
 EOF
     chmod 700 "$helper-$scope.new"
     mv -f "$helper-$scope.new" "$helper-$scope"
@@ -251,7 +263,7 @@ create() {  # create NAME HARNESS SCOPE NETWORK SETTINGS_FILE RECORD
   printf '%s\n' "$1" > "$6"
   (cd "$project" && sbx create --clone --name "$1" "$2" .)
   # The real token never enters the VM: the proxy asks the helper when it needs one.
-  sbx secret set github --sandbox "$1" --command "$helper-$3" --refresh 50m
+  sbx secret set github --sandbox "$1" --command "$helper-$3" --refresh "${TOKEN_REFRESH_MINUTES}m"
   if [ "$4" = "build" ]; then allow_hosts "$here/allowlist-build.txt" --sandbox "$1"; fi
   # Ollama on the host, for this sandbox only.
   if [ "$2" = "ollama" ]; then sbx policy allow network --sandbox "$1" localhost:11434; fi

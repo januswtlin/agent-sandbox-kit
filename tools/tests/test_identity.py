@@ -63,6 +63,78 @@ class AppTokenTests(unittest.TestCase):
         self.assertFalse(apptoken._fresh(cached, "acme/app", "2", now=1000))
 
 
+class TokenRefreshTests(unittest.TestCase):
+    """The sbx proxy keeps the token it got until its next request; each must last that long."""
+
+    def setUp(self):
+        import time as _time
+        self.saved = (apptoken.make_jwt, apptoken._call, apptoken.CACHE_DIR)
+        self.tmp = tempfile.mkdtemp()
+        apptoken.CACHE_DIR = Path(self.tmp)
+        apptoken.make_jwt = lambda app_id, key, now=None: "jwt"
+        self.minted = 0
+
+        def fake_call(method, url, bearer, body=None):
+            if url.endswith("/installation"):
+                return {"id": 1}
+            self.minted += 1
+            expires = _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime(self.now + 3600))
+            return {"token": f"t{self.minted}", "expires_at": expires}
+        apptoken._call = fake_call
+
+    def tearDown(self):
+        apptoken.make_jwt, apptoken._call, apptoken.CACHE_DIR = self.saved
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def refreshes(self, min_valid, every=50 * 60, times=4):
+        start = 1_800_000_000
+        got = []
+        for i in range(times):
+            self.now = start + i * every
+            token = apptoken.installation_token("1", "key", "o/r", now=self.now, min_valid=min_valid)
+            cached = json.loads(next(Path(self.tmp).glob("*.json")).read_text())
+            got.append((self.now, token, cached["expires"]))
+        return got
+
+    def test_every_token_handed_to_the_proxy_lasts_until_its_next_request(self):
+        every = 45 * 60
+        for asked_at, _, expires in self.refreshes(min_valid=58 * 60, every=every):
+            self.assertGreater(expires, asked_at + every)
+
+    def test_two_sandboxes_sharing_the_cache_each_get_a_token_that_outlasts_their_next_request(self):
+        start, every, got = 1_800_000_000, 45 * 60, []
+        # Sandbox A asks at 0, 45, 90 minutes; sandbox B at 3, 48, 93.
+        for minute in sorted([0, 45, 90, 3, 48, 93]):
+            self.now = start + minute * 60
+            apptoken.installation_token("1", "key", "o/r", now=self.now, min_valid=58 * 60)
+            expires = json.loads(next(Path(self.tmp).glob("*.json")).read_text())["expires"]
+            got.append(expires - self.now)
+        self.assertTrue(all(left > every for left in got), got)
+
+    def test_the_command_line_passes_the_minimum_validity_through(self):
+        import os
+        from agentctl import __main__ as cli
+        os.environ["AGENT_APP_ID"], os.environ["AGENT_APP_KEY"] = "1", "key"
+        seen = {}
+        saved = apptoken.installation_token
+        apptoken.installation_token = lambda *a, **kw: seen.update(kw) or "t"
+        try:
+            self.assertEqual(cli.main(["app-token", "--repo", "o/r", "--min-valid-minutes", "58"]), 0)
+        finally:
+            apptoken.installation_token = saved
+            del os.environ["AGENT_APP_ID"], os.environ["AGENT_APP_KEY"]
+        self.assertEqual(seen["min_valid"], 58 * 60)
+        with self.assertRaises(SystemExit):
+            cli.main(["app-token", "--repo", "o/r", "--min-valid-minutes", "59"])
+
+    def test_within_its_margin_a_cached_token_is_reused(self):
+        self.now = 1_800_000_000
+        first = apptoken.installation_token("1", "key", "o/r", now=self.now, min_valid=55 * 60)
+        self.now += 60
+        self.assertEqual(apptoken.installation_token("1", "key", "o/r", now=self.now, min_valid=55 * 60), first)
+        self.assertEqual(self.minted, 1)
+
+
 class SandboxCheckTests(unittest.TestCase):
     def test_placeholders_are_not_mistaken_for_real_tokens(self):
         from agentctl import doctor
