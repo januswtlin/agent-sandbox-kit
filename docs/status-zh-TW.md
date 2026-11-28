@@ -45,6 +45,15 @@ Harness：
 - `sandbox/codex-config.example.toml` 中的設定。
 - Ollama：sandbox 該用的位址是否為 `localhost:11434`（也可能是 `host.docker.internal:11434`），以及每個 sandbox 專用的規則是否只開那個 port。
 
+`agentctl run` 的選項，在上述執行之後才加入，還沒在 Mac 上看過：
+
+- `--prompt-file FILE`。
+- `--no-token`：sandbox 裡是否真的完全沒有 `GH_TOKEN`，以及 sbx 會不會因為自己的原因設定一個（A32）。
+- `--mcp NAME`：`sbx create` 是否接受 `--static-mcp NAME`，如同 Docker 對 `sbx run` 的記載。gateway 本身已看過可以搭配 `--static-mcp` 運作（第 1 節）。
+- 從 `/tmp/agentctl-output/` 交回的檔案：`sbx cp` 是否能用 `sbx cp NAME:/tmp/agentctl-output/. DEST` 從 sandbox 往外複製，以及它在過程中如何處理 symbolic link（A33）。複製到 Mac 之後，kit 會移除每一個不是一般檔案或資料夾的項目。
+- `--json`。
+- 在 tmux 裡讓互動式執行持續存活，以及 `tmux kill-session` 是否透過 kit 的 hangup 處理移除它的 sandbox（A35）。
+
 Mac：
 
 - 對真正的遺留 sandbox 執行 `agentctl clean`。
@@ -74,9 +83,5 @@ Mac：
 
 - 把 allowlist 規則收窄到 port 443。需要再執行一次 `AGENT_RESET_POLICY=1 agentctl setup`。
 - token helper 的錯誤訊息要清楚：404 時說「the App is not installed on OWNER/REPO」，401 時說「the App id or key is wrong」，而不是印出 traceback。`agentctl run` 在建立 sandbox 之前先在 host 上要一個 token，並對 `sbx secret set` 加上 `--show-error`。
-- 給建在 kit 之上的工具：
-  - 不需要存取 GitHub 的執行，完全不帶 GitHub token；
-  - 執行結束時，把 sandbox 中寫出的檔案交回 host；
-  - 長時間存活、需明確結束的執行；
-  - 把建立並準備 sandbox 獨立成一個步驟，與在裡面執行分開，讓下一個 sandbox 可以提前準備好。
+- 給建在 kit 之上的工具：把建立並準備 sandbox 獨立成一個步驟，與在裡面執行分開，讓下一個 sandbox 可以提前準備好。已完成、尚未驗證（第 2 節）：完全不帶 GitHub token 的執行（`--no-token`）、執行結束時把檔案交回 host（`/tmp/agentctl-output/`），以及長時間存活、明確結束的執行（tmux，[setup](setup-zh-TW.md) 第 9 節）。
 - 延後：每個 GitHub 帳號各用一個 App，依 repo 的 owner 選擇（`~/.config/agent-app/OWNER/`）。目前一個安裝在多個帳號上的 public App 已經夠用。
