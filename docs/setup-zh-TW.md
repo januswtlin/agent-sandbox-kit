@@ -177,7 +177,7 @@ agentctl setup
 
 它依序會：
 
-1. 關閉 SSH agent forwarding（`sbx settings set ssh.agentForwardingEnabled false`）與共用的 skills store（`sbx settings set skills.defaultMode off`）。兩者都是整台機器的設定。
+1. 關閉 SSH agent forwarding（`sbx settings set ssh.agentForwardingEnabled false`）與共用的 skills store（`sbx settings set skills.defaultMode off`）。兩者都是整台機器的設定。加上 `AGENT_REMOTE_CONTROL=1` 時，它也會開啟 `claude.remoteControl`（見步驟 7）；加上 `AGENT_REMOTE_CONTROL=0` 則關閉；沒有這個變數時維持原狀。
 2. 重新啟動 sbx daemon（`sbx daemon restart`），這些設定要在這之後才會生效。
 3. 套用 `deny-all` 網路 preset（`sbx --no-input policy init deny-all`）：全部封鎖，之後只放行 kit 允許的主機。若已經設定過 preset，sbx 無法告訴你是哪一個，所以 setup 會計算 `sbx policy ls` 中的全域 allow 規則數，只有在不超過 kit allowlist 的主機數時才繼續。
 4. 為這台 Mac 上的每個 sandbox 允許 `sandbox/allowlist.txt` 中的主機：原始碼控管（GitHub）與模型供應商。套件 registry 不在那份清單中。重新執行時，只有在規則數少於主機數時才會再加入。
@@ -202,10 +202,18 @@ allowlist 是整台機器的設定。這台 Mac 上的每個 sandbox，包括你
 
 依 sbx 文件對每個 harness 的說明登入。撰寫本文時：
 
-- Codex：`sbx secret set openai --oauth`，在主機上執行。
-- Claude Code：`/login`，在 sandbox 內執行。
+- Codex：`sbx secret set openai --oauth`，在主機上執行。它會為每個 sandbox 保存。
+- Claude Code：在 sandbox 內執行一次 `/login`。sbx 會在 Mac 上開啟瀏覽器，並把認證保存在主機上。
 
-尚未驗證：以這種方式完成的登入，之後建立的 sandbox 是否可以使用。每次 `agentctl run` 都會建立全新的 sandbox，所以若不行，每次互動式執行可能都需要重新登入 Claude Code，而無人值守的執行會在登入時失敗。請記錄有效的方法。
+兩種登入都會沿用到之後建立的每個 sandbox（sbx v0.54.1 上看到的結果），所以無人值守的執行不需要登入。在 sandbox 內，認證是 placeholder，由 proxy 在送出時替換：Claude Code 的 `~/.claude/.credentials.json` 裡是一個 26 個字元的替身，不是你的 token；在 sandbox 內重新登入也不會改變這一點。
+
+若要在 sandbox 內使用 Claude Code 的 Remote Control（`/remote-control`），請開啟 sbx 的 `claude.remoteControl`，它預設是關閉的。開啟後，proxy 會提供 Remote Control 的認證，這些認證同樣留在主機上。這是整台機器的設定：之後每個 sandbox 都能開啟連到你帳號的 Remote Control session。
+
+```bash
+AGENT_REMOTE_CONTROL=1 agentctl setup
+```
+
+目前只看過在執行中的 session 裡用 `/remote-control` 可以運作。依 Docker issue tracker 上的回報，在 sandbox 內以 server 模式（`claude remote-control`）啟動 Claude Code 會失敗。
 
 ## 8. 檢查這台 Mac
 

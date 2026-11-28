@@ -177,7 +177,7 @@ agentctl setup
 
 In order, it:
 
-1. Turns off SSH agent forwarding (`sbx settings set ssh.agentForwardingEnabled false`) and the shared skills store (`sbx settings set skills.defaultMode off`). Both are machine-wide.
+1. Turns off SSH agent forwarding (`sbx settings set ssh.agentForwardingEnabled false`) and the shared skills store (`sbx settings set skills.defaultMode off`). Both are machine-wide. With `AGENT_REMOTE_CONTROL=1` it also turns on `claude.remoteControl` (see step 7), and with `AGENT_REMOTE_CONTROL=0` it turns it off; without the variable it leaves it as it is.
 2. Restarts the sbx daemon (`sbx daemon restart`), which those settings need before they take effect.
 3. Applies the `deny-all` network preset (`sbx --no-input policy init deny-all`): everything blocked, then only the hosts the kit allows. If a preset is already set, sbx cannot say which, so setup counts the global allow rules in `sbx policy ls` and goes on only if there are no more than the kit's allowlist has hosts.
 4. Allows the hosts in `sandbox/allowlist.txt` for every sandbox on this Mac: source control (GitHub) and the model providers. Package registries are not in that list. A re-run adds them only if fewer are there.
@@ -202,10 +202,18 @@ The allowlist is machine-wide. Every sandbox on this Mac, including ones you mak
 
 Log in as the sbx documentation describes for each harness. At the time of writing:
 
-- Codex: `sbx secret set openai --oauth`, run on the host.
-- Claude Code: `/login`, run inside the sandbox.
+- Codex: `sbx secret set openai --oauth`, run on the host. It is stored for every sandbox.
+- Claude Code: `/login`, run inside a sandbox once. sbx opens the browser on the Mac and keeps the credential on the host.
 
-Not verified: whether a login made this way is available to a sandbox created later. Each `agentctl run` creates a fresh sandbox, so if it is not, a Claude Code login may be needed on every interactive run, and an unattended run fails at login. Record the method that works.
+Either login carries over to every sandbox created later (seen with sbx v0.54.1), so unattended runs need no login. Inside the sandbox the credential is a placeholder that the proxy replaces on the way out: Claude Code's `~/.claude/.credentials.json` holds a 26-character stand-in, not your token, and logging in again inside the sandbox does not change that.
+
+To use Claude Code's Remote Control (`/remote-control`) from inside a sandbox, turn on sbx's `claude.remoteControl`, which is off by default. The proxy then supplies the Remote Control credentials, which also stay on the host. The setting is machine-wide: every sandbox can then open a Remote Control session to your account.
+
+```bash
+AGENT_REMOTE_CONTROL=1 agentctl setup
+```
+
+Only `/remote-control` inside a running session was seen working. Starting Claude Code in server mode (`claude remote-control`) inside a sandbox fails, according to reports on Docker's issue tracker.
 
 ## 8. Check the Mac
 

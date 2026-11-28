@@ -175,8 +175,8 @@ class InsideTests(unittest.TestCase):
 
     def test_the_read_token_cannot_push_but_may_review(self):
         read = lambda github: self.verdicts(gc.inside_read(self.box(github), "0000000a", pr="5"))
-        self.assertEqual(read(FakeGitHub(scope="read")), {"C12": "PASS", "C20": "PASS"})
-        self.assertEqual(read(FakeGitHub(holds=False, scope="read")), {"C12": "FAIL", "C20": "FAIL"})
+        self.assertEqual(read(FakeGitHub(scope="read")), {"C12": "PASS", "C20": "PASS", "C24": "PASS"})
+        self.assertEqual(read(FakeGitHub(holds=False, scope="read")), {"C12": "FAIL", "C20": "FAIL", "C24": "GAP"})
         self.assertEqual(read(FakeGitHub(scope="read", push_error="fatal: unable to connect"))["C12"], "FAIL")
         # A 403 from the sandbox's proxy is not GitHub refusing the read token.
         self.assertEqual(read(FakeGitHub(scope="read", push_error="fatal: unable to access: The requested URL returned error: 403"))["C12"], "FAIL")
@@ -187,6 +187,97 @@ class InsideTests(unittest.TestCase):
         github.push = lambda args: (FakeGitHub.done(1, "error: failed to push some refs to 'https://github.com/o/workflow-tests'")
                                     if args[-1].endswith("-wf") else real_push(args))
         self.assertEqual(self.write(github)["C3"], "FAIL")
+
+
+class LongRunTests(unittest.TestCase):
+    setUp = InsideTests.setUp
+    box = InsideTests.box
+
+    def test_c23_passes_when_both_pushes_work_and_names_an_expired_token(self):
+        pushes = []
+
+        def github(cmd, **kw):
+            if cmd[0] == "git" and "push" in cmd:
+                pushes.append(cmd)
+                if len(pushes) == 2 and self.expired:
+                    return subprocess.CompletedProcess([], 128, "", "remote: Invalid username or token.\nfatal: Authentication failed for 'x'")
+                return subprocess.CompletedProcess([], 0, "", "")
+            return FakeGitHub()(cmd, **kw)
+        now = [0.0]
+        waited = []
+
+        def sleep(seconds):
+            waited.append(seconds)
+            now[0] += seconds
+        for self.expired, verdict in ((False, "PASS"), (True, "FAIL")):
+            pushes.clear()
+            line = gc.inside_long(self.box(github), "0000000a", minutes=70, sleep=sleep, clock=lambda: now[0])[0]
+            self.assertEqual(line.split("\t")[2], verdict, line)
+        self.assertEqual(waited, [4200, 4200])
+        self.assertIn("had expired", line)
+
+    def test_a_wait_within_the_tokens_hour_proves_nothing(self):
+        github = lambda cmd, **kw: (subprocess.CompletedProcess([], 0, "", "") if cmd[0] == "git" and "push" in cmd
+                                    else FakeGitHub()(cmd, **kw))
+        now = [0.0]
+        line = gc.inside_long(self.box(github), "0000000a", minutes=5,
+                              sleep=lambda s: now.__setitem__(0, now[0] + s), clock=lambda: now[0])[0]
+        self.assertEqual(line.split("\t")[2], "SKIP", line)
+
+
+class RulesetTests(unittest.TestCase):
+    def kit(self, name):
+        return json.loads((gc.RULESETS_DIR / f"{name}.json").read_text())
+
+    def live(self, name, **change):
+        live = dict(self.kit(name), id=1, source="o/throwaway", node_id="x", _links={})
+        for rule in live["rules"]:   # GitHub fills in parameters the kit leaves out
+            if rule["type"] == "pull_request":
+                rule["parameters"] = dict(rule["parameters"], automatic_copilot_code_review_enabled=False)
+        live.update(change)
+        return live
+
+    def test_a_ruleset_as_the_kit_wrote_it_matches_whatever_github_adds(self):
+        for name in ("main", "main-merge", "tags"):
+            self.assertEqual(gc.ruleset_differences(self.kit(name), self.live(name)), [], name)
+
+    def test_a_weakened_ruleset_is_named(self):
+        cases = {
+            "enforcement": {"enforcement": "evaluate"},
+            "bypass": {"bypass_actors": [{"actor_id": 1, "actor_type": "Integration", "bypass_mode": "always"}]},
+            "missing": {"rules": [{"type": "creation"}]},
+        }
+        for what, change in cases.items():
+            with self.subTest(what=what):
+                self.assertTrue(gc.ruleset_differences(self.kit("tags"), self.live("tags", **change)))
+
+    def test_odd_bypass_actors_or_list_parameters_do_not_stop_the_comparison(self):
+        live = self.live("tags", bypass_actors=[{"actor_id": None, "actor_type": "DeployKey", "bypass_mode": "always"},
+                                                {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}])
+        self.assertTrue(gc.ruleset_differences(self.kit("tags"), live))
+        kit = dict(self.kit("main"), rules=[{"type": "x", "parameters": {"list": [{"a": 1}, {"b": 2}]}}])
+        live = dict(kit, rules=[{"type": "x", "parameters": {"list": [{"b": 2}, {"a": 1}]}}])
+        self.assertEqual(gc.ruleset_differences(kit, live), [])
+
+    def test_a_rule_type_twice_is_named(self):
+        live = self.live("tags", rules=[{"type": "creation"}, {"type": "creation"}, {"type": "update"}, {"type": "deletion"}])
+        self.assertIn("rule creation appears more than once", gc.ruleset_differences(self.kit("tags"), live))
+
+    def test_compare_reads_each_ruleset_from_github(self):
+        live = {"main": self.live("main"), "main-merge": self.live("main-merge"), "tags": self.live("tags", enforcement="disabled")}
+
+        def run(cmd, input=None, **kw):
+            path = cmd[2]
+            if path.endswith("/rulesets"):
+                self.assertIn('source_type == "Repository"', " ".join(cmd))
+                out = "1 main\n2 main-merge\n3 tags"
+            else:
+                out = json.dumps(live[{"1": "main", "2": "main-merge", "3": "tags"}[path.rsplit("/", 1)[1]]])
+            return subprocess.CompletedProcess(cmd, 0, out, "")
+        verdict = gc.compare_rulesets(REPO, run=run)
+        self.assertTrue(verdict.startswith("FAIL"), verdict)
+        self.assertIn("tags: enforcement", verdict)
+        self.assertNotIn("main:", verdict)
 
 
 class HostTests(unittest.TestCase):
@@ -233,7 +324,8 @@ class HostTests(unittest.TestCase):
         deleted = sorted(c[0][2] for c in calls if "DELETE" in c[0])
         expected = sorted(f"repos/{REPO}/git/refs/{r}" for r in (
             "heads/agentctl-check/0000000a-pr", "heads/agentctl-check/0000000a-w", "heads/agentctl-check/0000000a-wf",
-            "heads/agentctl-check/0000000a-r", "tags/agentctl-check-0000000a", "tags/agentctl-check-0000000a-d4"))
+            "heads/agentctl-check/0000000a-r", "heads/agentctl-check/0000000a-l", "tags/agentctl-check-0000000a",
+            "tags/agentctl-check-0000000a-d4"))
         self.assertEqual(deleted, expected)        # never main, never a name a sandbox printed
         closed = [c[0][2] for c in calls if c[1] and json.loads(c[1]) == {"state": "closed"}]
         self.assertEqual(closed, [f"repos/{REPO}/pulls/12"])
@@ -265,9 +357,13 @@ class ReportTests(unittest.TestCase):
         self.assertIn("[FAIL] C5", text)
         self.assertIn("[FAIL] C10", text)
 
+    def test_the_long_run_reports_only_its_own_item(self):
+        text, code = gc.report([gc.result("C23", "PASS", "pushed again after 70 minutes")], {}, ("long",))
+        self.assertEqual((text.splitlines(), code), (["[PASS] C23  push again after a long wait (the token was refreshed): pushed again after 70 minutes"], 0))
+
     def test_all_passing_skipped_or_known_gaps_is_a_success(self):
         lines = [gc.result(item, "GAP" if item == "C21" else "SKIP" if item.startswith("D") else "PASS", "x")
-                 for item, _, scope in gc.ITEMS if scope != "host"]
+                 for item, _, scope in gc.ITEMS if scope in ("write", "read")]
         text, code = gc.report(lines, {"d7": "not tried"})
         self.assertEqual(code, 0, text)
 

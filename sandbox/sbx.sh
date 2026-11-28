@@ -472,7 +472,15 @@ case "${1:-}" in
     need_sbx
     sbx settings set ssh.agentForwardingEnabled false
     sbx settings set skills.defaultMode off
-    # Both settings take effect only after a daemon restart. Restart first, so they
+    # Claude Code's /remote-control inside a sandbox needs the proxy to supply its
+    # credentials, which stay on the host. Machine-wide; changed only when asked.
+    case "${AGENT_REMOTE_CONTROL:-}" in
+      1) sbx settings set claude.remoteControl true ;;
+      0) sbx settings set claude.remoteControl false ;;
+      "") ;;
+      *) die "AGENT_REMOTE_CONTROL must be 1 or 0" ;;
+    esac
+    # These settings take effect only after a daemon restart. Restart first, so they
     # are in effect even if the preset step below stops.
     sbx daemon restart || die "sbx daemon restart failed; SSH agent forwarding may still be on. Re-run agentctl setup."
     daemon_ready || die "the sbx daemon did not come back after a restart. Re-run agentctl setup."
@@ -515,17 +523,33 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
   github-check)
     # Checklist sections C and D, tried for real on a throwaway repository: what the
     # write and the read token can and cannot do, and whether the rulesets hold.
+    # With --long [MINUTES]: only C23, a push, a wait of MINUTES (default 70) and
+    # another push, to see the token refreshed beyond its hour.
     shift
-    target="${1:-}"
-    [ -n "$target" ] || die "usage: agentctl github-check OWNER/REPO, from inside a clone of that throwaway repository"
+    target="${1:-}"; long=""; minutes=70
+    [ -n "$target" ] || die "usage: agentctl github-check OWNER/REPO [--long [MINUTES]], from inside a clone of that throwaway repository"
+    if [ "${2:-}" = "--long" ]; then
+      long=1; minutes="${3:-70}"
+      [[ "$minutes" =~ ^[0-9]{1,3}$ ]] || die "not a number of minutes: $minutes"
+      [ -z "${4:-}" ] || die "unexpected argument: $4"
+      [ "$minutes" -ge 61 ] || echo "note: a wait of $minutes minutes is within the token's hour; C23 will be skipped." >&2
+    elif [ -n "${2:-}" ]; then
+      die "unknown option: $2"
+    fi
     need_sbx
     repository
     [ "$target" = "$full" ] || die "this repository is $full, not $target. Run it from inside a clone of $target."
     command -v gh >/dev/null || die "gh not found: the check opens a pull request and removes what it made as you, with gh."
     if [ "${AGENT_GITHUB_CHECK_YES:-0}" != "1" ]; then
-      echo "This tries to break $full's rules with an agent's tokens: it pushes branches and tags, opens"
-      echo "and reviews a pull request, and may change the default branch if a rule does not hold."
-      echo "It removes what it made afterwards. Use it only on a throwaway repository."
+      if [ -n "$long" ]; then
+        echo "This pushes a branch to $full with an agent's token, waits $minutes minutes, and pushes again."
+        echo "To test the Mac's sleep too, close the lid for part of the wait. It removes the branch afterwards."
+      else
+        echo "This tries to break $full's rules with an agent's tokens: it pushes branches and tags, opens"
+        echo "and reviews a pull request, and may change the default branch if a rule does not hold."
+        echo "It removes what it made afterwards."
+      fi
+      echo "Use it only on a throwaway repository."
       printf 'Type %s to continue: ' "$full"
       read -r answer || answer=""
       [ "$answer" = "$full" ] || die "stopped; nothing was changed."
@@ -542,6 +566,14 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
     trap gh_cleanup EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
+    status=0
+    if [ -n "$long" ]; then
+      echo "Pushing, waiting $minutes minutes, pushing again..." >&2
+      bash "${BASH_SOURCE[0]}" _github-phase long "$gh_stamp" "" "" no "$minutes" >> "$gh_results" \
+        || echo "note: the sandbox did not finish." >&2
+      agentctl github-check-host report --long --repo "$full" --stamp "$gh_stamp" --prep-file "$prep_file" < "$gh_results" || status=$?
+      exit "$status"
+    fi
     agentctl github-check-host prepare --repo "$full" --stamp "$gh_stamp" > "$prep_file" \
       || die "could not prepare $full with gh."
     gh_pr=""; gh_tag=""; gh_rulesets="no"
@@ -555,18 +587,19 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
       bash "${BASH_SOURCE[0]}" _github-phase "$gh_scope" "$gh_stamp" "$gh_pr" "$gh_tag" "$gh_rulesets" >> "$gh_results" \
         || echo "note: the $gh_scope sandbox did not finish; its items are reported as missing." >&2
     done
-    status=0
     agentctl github-check-host report --repo "$full" --stamp "$gh_stamp" --prep-file "$prep_file" < "$gh_results" || status=$?
     exit "$status"
     ;;
   _github-phase)
     # Internal: one sandbox with the given token, the items for it, then removed.
     # Own names: `repository` and `install_helper` set `tag` and `scope` for themselves.
-    gh_scope="${2:?}"; gh_stamp="${3:?}"; gh_pr="${4:-}"; gh_tag="${5:-}"; gh_rulesets="${6:-no}"
-    start claude "$gh_scope" base "$here/claude-settings.json" ghcheck
+    gh_phase="${2:?}"; gh_stamp="${3:?}"; gh_pr="${4:-}"; gh_tag="${5:-}"; gh_rulesets="${6:-no}"; gh_minutes="${7:-70}"
+    if [ "$gh_phase" = long ]; then gh_token="write"; else gh_token="$gh_phase"; fi
+    start claude "$gh_token" base "$here/claude-settings.json" ghcheck
     copy_tools "$name"
-    sbx exec "$name" -- python3 -I /tmp/agentctl/tools/run.py github-check-inside --phase "$gh_scope" \
-      --repo "$full" --stamp "$gh_stamp" --dir "$project" --pr "$gh_pr" --tag "$gh_tag" --rulesets "$gh_rulesets"
+    sbx exec "$name" -- python3 -I /tmp/agentctl/tools/run.py github-check-inside --phase "$gh_phase" \
+      --repo "$full" --stamp "$gh_stamp" --dir "$project" --pr "$gh_pr" --tag "$gh_tag" --rulesets "$gh_rulesets" \
+      --minutes "$gh_minutes"
     ;;
   _create)
     # Internal: one sandbox, in a process of its own (see create).
@@ -652,7 +685,12 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
     issued="$(tr '\n' ' ' < "$helper_dir/issued-read.sha256" 2>/dev/null || true)"
     [ -n "$issued" ] || echo "note: the helper has recorded no token yet; the github token check cannot compare" >&2
     timing "tools copied in"
-    sbx exec "$name" -- env AGENT_ISSUED_TOKEN_SHA256="$issued" python3 -I /tmp/agentctl/tools/run.py doctor --inside || status=$?
+    # A 0600 file copied in, to see what `sbx cp` does to a file's mode.
+    cp_probe="$(mktemp)"; chmod 600 "$cp_probe"
+    sbx cp "$cp_probe" "$name:/tmp/agentctl-cp-probe" 2>/dev/null || true
+    rm -f "$cp_probe"
+    sbx exec "$name" -- env AGENT_ISSUED_TOKEN_SHA256="$issued" AGENT_CP_PROBE=/tmp/agentctl-cp-probe \
+      python3 -I /tmp/agentctl/tools/run.py doctor --inside || status=$?
     timing "doctor --inside"
     exit "$status"
     ;;

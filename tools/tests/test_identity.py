@@ -182,6 +182,30 @@ class SandboxCheckTests(unittest.TestCase):
             self.assertNotIn("ghs_", text)
             self.assertEqual(record.stat().st_mode & 0o777, 0o600)
 
+    def test_another_port_on_an_allowed_host_warns_and_on_any_other_host_fails(self):
+        from agentctl import doctor
+        def states(github, example):
+            return [r[1] for r in doctor.port_checks(lambda host, port: (github if host == "github.com" else example, "x"))]
+        self.assertEqual(states("refused", "refused"), [doctor.OK, doctor.OK])
+        self.assertEqual(states("banner", "refused"), [doctor.WARN, doctor.OK])
+        self.assertEqual(states("banner", "banner")[1], doctor.FAIL)
+        # A name that does not resolve tests nothing; a connection with no SSH banner
+        # (a proxy taking it) is not the host: neither is an OK nor a failure.
+        self.assertEqual(states("unresolved", "unresolved"), [doctor.WARN, doctor.WARN])
+        self.assertEqual(states("accepted", "accepted"), [doctor.WARN, doctor.WARN])
+
+    def test_the_copy_probe_reports_the_mode_it_found(self):
+        from agentctl import doctor
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = Path(tmp) / "probe"
+            probe.write_text("x")
+            for mode, word in ((0o600, "keeps"), (0o644, "does not keep")):
+                probe.chmod(mode)
+                name, status, detail = doctor.copy_mode_check(str(probe))
+                self.assertEqual(status, doctor.OK)
+                self.assertIn(word, detail)
+            self.assertIsNone(doctor.copy_mode_check(""))
+
     def test_a_path_down_to_the_project_is_fine_but_private_folders_are_not(self):
         from agentctl import doctor
         with tempfile.TemporaryDirectory() as tmp:
