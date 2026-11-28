@@ -23,9 +23,11 @@
 | Remote Control | 在 sandbox 內執行 `/remote-control` 會失敗，顯示「Transport recovery exhausted (code 4094)」（worker 註冊時拿到的是 placeholder），直到開啟 sbx 的 `claude.remoteControl`；開啟之後可以從手機使用。 |
 | sbx 的 MCP gateway | 在 Mac 上、以 `sbx mcp add` 註冊的 MCP server，可以從以 `--static-mcp` 啟動的 sandbox 呼叫：它的工具以 gateway 的名義出現；從一個 sandbox 裡呼叫，在 Mac 上執行了 `agentctl check`，啟動並移除了另一個 sandbox（約一分鐘，在一次工具呼叫之內完成）。 |
 | 長時間的執行 | 等待 70 分鐘之後的 push 成功（C23）：proxy 更新了 token。這次執行期間 Mac 沒有睡眠。 |
+| 結束一次執行 | 關閉互動式 `agentctl run` 的終端機視窗，會移除它的 sandbox（A20、A28）。 |
+| sbx 的 git 鏡像 | sbx 移除 sandbox 時，會移除它為該 sandbox 在主機 repo 加上的 git remote（`sandbox-NAME`），但會保留該 sandbox 各 branch 的 `refs/sandboxes/NAME/...` 鏡像。現在由 kit 自己移除它們：執行在移除自己的 sandbox 之後，會移除那個 sandbox 的 ref；`agentctl clean` 則移除 sbx 已不再列出的 sandbox 的 ref。 |
 | 啟動時間 | 大約 10.7 秒 sandbox 就緒，其中 `sbx create` 占 6.4 到 7.5 秒。`AGENT_TIMING=1` 會印出每一步。 |
 
-到目前為止跑過的 checklist 項目：A27（開啟 `claude.remoteControl` 時）、A29、A30、A31（github.com:22 有回應；example.com 解析不到，所以沒有測到）；C23（沒有睡眠）；D8；以及先前的：A10 中關於 token 的那一半（透過 `agentctl check` 所做的比對；搜尋 private key 的部分還沒做）；以及由 `agentctl github-check` 跑的 C3、C5、C8（以更改設定的方式）、C9、C10、C11，和 D1、D3 到 D7。C21 的表現如已知缺口所述：agent token 可以 force-push 自己的 branch。D2 沒有測到 ruleset：GitHub 本身就拒絕刪除預設 branch。
+到目前為止跑過的 checklist 項目：A20、A28；A27（開啟 `claude.remoteControl` 時）、A29、A30、A31（github.com:22 有回應；example.com 解析不到，所以沒有測到）；C23（沒有睡眠）；D8；以及先前的：A10 中關於 token 的那一半（透過 `agentctl check` 所做的比對；搜尋 private key 的部分還沒做）；以及由 `agentctl github-check` 跑的 C3、C5、C8（以更改設定的方式）、C9、C10、C11，和 D1、D3 到 D7。C21 的表現如已知缺口所述：agent token 可以 force-push 自己的 branch。D2 沒有測到 ruleset：GitHub 本身就拒絕刪除預設 branch。
 
 ## 2. 尚未驗證
 
@@ -45,17 +47,15 @@ Harness：
 
 Mac：
 
-- 曾經被列出的那個遺留 sandbox 是怎麼留下的：關閉互動式執行的終端機視窗應該會移除它（A20、A28）。對真正的遺留 sandbox 執行 `agentctl clean`。
+- 對真正的遺留 sandbox 執行 `agentctl clean`。
 - sbx 把共用的 skills store 放在哪裡，以及關閉它之後，canary 檔案是否進不了 sandbox（A13）。
-
-- sandbox 移除時，sbx 會不會一併移除它為每個 sandbox 在主機 repo 加上的 git remote（`sandbox-NAME`）。
 
 ## 3. 已知限制
 
 - 網路探測無法分辨 origin 自己的 403 或 5xx 與 proxy 的拒絕。因自身原因回應 403 的主機看起來像被封鎖。
 - GitHub 權限以 repo 為單位，不是以路徑為單位。能 push 的 token 可以 push 它被允許的任何 branch 中的任何檔案。
-- agent token 只有一種 profile：每次執行都是 contents、pull requests 與 issues write（2026 年 11 月決定）。它取代了不能開啟 pull request 的 push token，以及不能 push 的 `read` token。在 GitHub 上實際執行的結果顯示，這樣的區分保護不了多少：`read` token 照樣開了 pull request；reviewer 預計完全不帶 token 執行；而擋住 merge 與 tag 更動的是 ruleset（`main-merge` 回應 HTTP 405），不是 token。lead agent 需要開啟 pull request。
-- 因此這個 token 可以開啟 pull request、在上面留言與 approve，而且除非套用 `main-merge` ruleset 或同等的設定，否則可以透過 API merge pull request。套用之後，GitHub 拒絕了這樣的 merge（第 1 節）。若專案要求核准的 review，除非要求由身為人的 code owner 核准，否則它的核准可能會被計入（[suggestions/github-zh-TW.md](suggestions/github-zh-TW.md)）。
+- agent token 只有一種 profile：每次執行都是 contents、pull requests 與 issues write（2026 年 11 月決定）。它取代了不能開啟 pull request 的 push token，以及不能 push 的 `read` token。在 GitHub 上實際執行的結果顯示，這樣的區分保護不了多少：`read` token 照樣開了 pull request，而擋住 merge 與 tag 更動的是 ruleset（`main-merge` 回應 HTTP 405），不是 token。會開啟 pull request 的 agent 需要 pull requests write。
+- 因此這個 token 可以開啟 pull request、在上面留言、approve、關閉與編輯 pull request，以及 dismiss review，而且除非套用 `main-merge` ruleset 或同等的設定，否則可以透過 API merge pull request。套用之後，GitHub 拒絕了這樣的 merge（第 1 節）。即使要求了 code owner 的 review，它的核准仍可能被計入所需的核准數；請把它當成毫無價值（[suggestions/github-zh-TW.md](suggestions/github-zh-TW.md)）。
 - 雲端 agent session 在這些控制之外（[guideline](guideline-zh-TW.md) 第 8 節）。
 - allowlist 不是網路的全部：sbx 自己的 Claude Code 與 Codex kit 會在它們的每個 sandbox 放行更多主機。在 `sbx policy log` 看到的有：platform.claude.com、claude.com、downloads.claude.ai、mcp-proxy.anthropic.com、sbx 的 MCP gateway，以及 sandbox 啟動時以明文 HTTP（port 80）連線的 deb.debian.org 與 dhi.io。Claude Code 的遙測主機（http-intake.logs.us5.datadoghq.com）被拒絕。`sbx policy log` 會列出每個 sandbox 連到了哪裡。
 - 不帶 port 的主機規則會開放該主機的所有 TCP port：從 sandbox 內連 github.com:22 收到了 SSH banner（A31）。
@@ -75,7 +75,7 @@ Mac：
 - 把 allowlist 規則收窄到 port 443。需要再執行一次 `AGENT_RESET_POLICY=1 agentctl setup`。
 - token helper 的錯誤訊息要清楚：404 時說「the App is not installed on OWNER/REPO」，401 時說「the App id or key is wrong」，而不是印出 traceback。`agentctl run` 在建立 sandbox 之前先在 host 上要一個 token，並對 `sbx secret set` 加上 `--show-error`。
 - 給建在 kit 之上的工具：
-  - 不帶任何 GitHub token 的執行，給 reviewer 用；
+  - 不需要存取 GitHub 的執行，完全不帶 GitHub token；
   - 執行結束時，把 sandbox 中寫出的檔案交回 host；
   - 長時間存活、需明確結束的執行；
   - 把建立並準備 sandbox 獨立成一個步驟，與在裡面執行分開，讓下一個 sandbox 可以提前準備好。

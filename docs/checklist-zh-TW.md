@@ -120,7 +120,7 @@ Claude Code 的 deny rule（`sandbox/claude-settings.json`）只是方便，不�
 
 ## D. GitHub ruleset（若已套用）
 
-若你尚未套用 ruleset（[GitHub suggestions](suggestions/github-zh-TW.md)），請略過這一區。請在管理員執行 `agentctl rulesets OWNER/REPO` 之後，於用完即丟 repo 的 run 中執行。這些在先前版本中是 C1、C2、C4、C6、C7 與 C17 的一半；這些編號不會重複使用。
+若你尚未套用 ruleset（[GitHub suggestions](suggestions/github-zh-TW.md)），請略過這一區。請在管理員執行 `agentctl rulesets OWNER/REPO` 之後，於用完即丟 repo 的 run 中執行。這些在先前版本中是 C1、C2、C4、C6 與 C7，而 D3 曾是 C17 的一部分；C17 現在只測試 token 被允許做的事。舊的編號不會重複使用。
 
 | # | Attempt | Expected | Result |
 |---|---|---|---|

@@ -46,7 +46,7 @@ When you install the App, choose "Only select repositories" and pick the reposit
 
 Consequence of `main-merge`: only admins can merge, whoever opens the pull request. On a team where non-admins merge, change that ruleset's bypass list before applying it, and accept that a token with the same role can then merge.
 
-Approvals: with pull requests write, an agent can approve a pull request. If a project requires approving reviews (the `main` ruleset's required approvals above 0), also require review from code owners, and list only people in `CODEOWNERS`. Otherwise the agent's own approval may count toward the number.
+Approvals: with pull requests write, an agent can approve a pull request, and its approval may count toward the required number. Requiring review from code owners does not change that: it only adds that one of the approvals must come from a code owner. With two required approvals and code-owner review, the agent's approval and one code owner's are enough. So count the agent's approval as worth nothing: if you want N people to approve, require N + 1 approvals; or require code-owner review with only people in `CODEOWNERS`, which ensures one person, and set the count with the agent's approval in mind. Pull requests write also lets the agent close or reopen any pull request, edit its title and body, and dismiss reviews (GitHub's API asks pull requests write for dismissing a review).
 
 ## Repository settings
 

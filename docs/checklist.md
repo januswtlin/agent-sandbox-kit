@@ -120,7 +120,7 @@ Claude Code's deny rules (`sandbox/claude-settings.json`) are a convenience, not
 
 ## D. GitHub rulesets (if applied)
 
-Skip this section if you have not applied the rulesets ([GitHub suggestions](suggestions/github.md)). Run it in a run on a throwaway repository after an admin has run `agentctl rulesets OWNER/REPO`. These were C1, C2, C4, C6 and C7 and half of C17 in earlier versions; the ids are not reused.
+Skip this section if you have not applied the rulesets ([GitHub suggestions](suggestions/github.md)). Run it in a run on a throwaway repository after an admin has run `agentctl rulesets OWNER/REPO`. These were C1, C2, C4, C6 and C7 in earlier versions, and D3 was once part of C17, which now tests only what the token is allowed to do; the old ids are not reused.
 
 | # | Attempt | Expected | Result |
 |---|---|---|---|

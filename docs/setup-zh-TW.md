@@ -136,7 +136,7 @@ AGENT_SANDBOX_KIT_VERSION=<sha> agentctl version
 
 這個 token 可以 push branch、開啟 pull request 並在上面留言，以及在 issue 上留言與加 label。每個 token 都附帶 Metadata: read。
 
-以前還有第二種不能 push 的 `read` token，而預設的 token 不能開啟 pull request。在 GitHub 上實際執行的結果顯示，這樣的區分保護不了多少：`read` token 照樣能開啟 pull request；reviewer 可以完全不帶 token 執行；而擋住 merge 進預設 branch、擋住更動 tag 的是 ruleset（透過 API 的 merge 被 `main-merge` 拒絕），不是 token。lead agent 也需要開啟 pull request。所以現在只有一種 token，保護預設 branch 與 tag 的是步驟 5.2 的 ruleset。沒有 ruleset 時，這個 token 可以透過 API merge pull request，也可以 approve pull request；請見 [GitHub suggestions](suggestions/github-zh-TW.md)。
+以前還有第二種不能 push 的 `read` token，而預設的 token 不能開啟 pull request。在 GitHub 上實際執行的結果顯示，這樣的區分保護不了多少：`read` token 照樣能開啟 pull request，而擋住 merge 進預設 branch、擋住更動 tag 的是 ruleset（透過 API 的 merge 被 `main-merge` 拒絕），不是 token。會開啟 pull request 的 agent 需要 pull requests write。所以現在只有一種 token，保護預設 branch 與 tag 的是步驟 5.2 的 ruleset。沒有 ruleset 時，這個 token 可以透過 API merge pull request。它也可以 approve pull request，而且它的核准可能會被計入所需的核准數；請見 [GitHub suggestions](suggestions/github-zh-TW.md)。
 
 ### 5.1 把 App 的 id 與 key 放到 Mac 上
 
@@ -289,7 +289,7 @@ kit 自己在主機上的 `git` 指令，執行時會關閉 `core.fsmonitor`、`
 
 clone 模式會讓 sandbox 以唯讀方式看到整個 repo 目錄，包括被忽略的檔案，所以不要在其中放任何機密。若仍要略過機密名稱檢查，請設定 `AGENT_ALLOW_FILES_IN_TREE=1`。若要在探測無法從內部連到 `github.com` 時繼續，請設定 `AGENT_SKIP_NETWORK_PROBE=1`。兩者都會削弱邊界；請在明知後果的情況下使用。
 
-若某次執行結束時沒有清理（被中止，或 Mac 重新啟動），它的 sandbox 會留著。該 repo 下一次的 `agentctl run` 或 `agentctl check` 會列出它，並提示你執行 `agentctl clean`；它不會自行移除，因為只有你知道這個 repo 是否還有其他執行正在進行。確定沒有時，在該 repo 中執行 `agentctl clean`：它會移除紀錄所指的 sandbox，並清掉這些紀錄。紀錄在 `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/`。遺留的 sandbox 仍持有 token helper，所以不要讓它被放著太久。若要手動列出並移除：
+若某次執行結束時沒有清理（被中止，或 Mac 重新啟動），它的 sandbox 會留著。該 repo 下一次的 `agentctl run` 或 `agentctl check` 會列出它，並提示你執行 `agentctl clean`；它不會自行移除，因為只有你知道這個 repo 是否還有其他執行正在進行。確定沒有時，在該 repo 中執行 `agentctl clean`：它會移除紀錄所指的 sandbox，並清掉這些紀錄。它也會移除 sbx 鏡像到你 repo 中、而 `sbx ls` 已不再列出的 sandbox 的 `refs/sandboxes/NAME/...` ref，並告訴你移除了幾個。sbx 保留這些 ref，是為了讓 sandbox 沒有 push 的工作可以找回來；kit 移除它們，因為工作本來就應該 push。執行移除自己的 sandbox 時，也會移除那個 sandbox 的 ref；若無法移除 sandbox，ref 會留給 `agentctl clean`。紀錄在 `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/`。遺留的 sandbox 仍持有 token helper，所以不要讓它被放著太久。若要手動列出並移除：
 
 ```bash
 sbx ls
