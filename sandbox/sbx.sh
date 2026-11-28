@@ -474,11 +474,12 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
     # Two modes stop the agent user inside the VM from unpacking it, both seen on
     # sbx v0.54.1: mktemp makes the bundle 0600, and `sbx cp` appears to keep that;
     # and the installed kit is read-only (directories 0555), so tar would recreate a
-    # directory the agent cannot write into. Pack a writable copy instead. The bundle
-    # holds only the kit's public tools.
+    # directory the agent cannot write into. Pack a writable copy instead, without
+    # macOS's ._ and xattr entries (COPYFILE_DISABLE). The bundle holds only the
+    # kit's public tools.
     bundle="$(mktemp)"; stage="$(mktemp -d)"
     if ! { cp -R "$kit/tools" "$stage/tools" && rm -rf "$stage/tools/tests" && find "$stage/tools" -name __pycache__ -prune -exec rm -rf {} + \
-           && chmod -R u+w,go+rX "$stage/tools" && tar -C "$stage" -cf "$bundle" tools && chmod 644 "$bundle" \
+           && chmod -R u+w,go+rX "$stage/tools" && COPYFILE_DISABLE=1 tar -C "$stage" -cf "$bundle" tools && chmod 644 "$bundle" \
            && sbx cp "$bundle" "$name:/tmp/agentctl-tools.tar"; }; then
       rm -rf "$bundle" "$stage"; die "could not copy the kit's tools into $name."
     fi
