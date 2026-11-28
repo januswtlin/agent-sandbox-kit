@@ -471,19 +471,28 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
     start "$harness" read base "$here/claude-settings.json" check
     # The checks run from a copy of the kit's tools put into the sandbox, so they
     # look at the boundary as the agent sees it.
-    # Two modes stop the agent user inside the VM from unpacking it, both seen on
-    # sbx v0.54.1: mktemp makes the bundle 0600, and `sbx cp` appears to keep that;
-    # and the installed kit is read-only (directories 0555), so tar would recreate a
-    # directory the agent cannot write into. Pack a writable copy instead, without
-    # macOS's ._ and xattr entries (COPYFILE_DISABLE). The bundle holds only the
-    # kit's public tools.
-    bundle="$(mktemp)"; stage="$(mktemp -d)"
-    if ! { cp -R "$kit/tools" "$stage/tools" && rm -rf "$stage/tools/tests" && find "$stage/tools" -name __pycache__ -prune -exec rm -rf {} + \
-           && chmod -R u+w,go+rX "$stage/tools" && COPYFILE_DISABLE=1 tar -C "$stage" -cf "$bundle" tools && chmod 644 "$bundle" \
-           && sbx cp "$bundle" "$name:/tmp/agentctl-tools.tar"; }; then
-      rm -rf "$bundle" "$stage"; die "could not copy the kit's tools into $name."
+    # The agent user inside the VM must be able to unpack it. Seen on sbx v0.54.1:
+    # mktemp makes the bundle 0600 and `sbx cp` appears to keep that, and the
+    # installed kit is read-only (directories 0555), which tar and cp carry over.
+    # So the bundle is written by Python, which sets every entry's mode itself and
+    # adds no macOS metadata. It holds only the kit's public tools, not their tests.
+    bundle="$(mktemp)"
+    if ! { python3 -I - "$kit/tools" "$bundle" <<'PYBUNDLE'
+import sys, tarfile
+def entry(info):
+    parts = info.name.split("/")
+    if "__pycache__" in parts or parts[1:2] == ["tests"]:
+        return None
+    info.mode = 0o755 if info.isdir() or info.mode & 0o100 else 0o644
+    info.uid = info.gid = 0
+    info.uname = info.gname = ""
+    return info
+with tarfile.open(sys.argv[2], "w") as bundle:
+    bundle.add(sys.argv[1], arcname="tools", filter=entry)
+PYBUNDLE
+    } || ! chmod 644 "$bundle" || ! sbx cp "$bundle" "$name:/tmp/agentctl-tools.tar"; then
+      rm -f "$bundle"; die "could not copy the kit's tools into $name."
     fi
-    rm -rf "$stage"
     rm -f "$bundle"
     status=0
     sbx exec "$name" -- sh -c 'mkdir -p /tmp/agentctl && tar -xf /tmp/agentctl-tools.tar -C /tmp/agentctl && python3 -I /tmp/agentctl/tools/run.py doctor --inside' || status=$?
