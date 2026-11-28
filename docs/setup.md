@@ -128,14 +128,15 @@ Then New GitHub App, and:
 - Create it, then note the App ID.
 - Under "Private keys", generate a private key. A `.pem` file downloads.
 
-This list is the most the App can do. No sandbox gets all of it. For each run, the proxy asks a helper on your Mac for a one-hour token narrowed to one of two profiles, fixed in the kit:
+This list is the most the App can do. For each run, the proxy asks a helper on your Mac for a one-hour token for that one repository, with one set of permissions fixed in the kit:
 
-| Profile | Used by | Contents | Pull requests | Issues |
-|---|---|---|---|---|
-| `write` (default) | `agentctl run` | write | read | write |
-| `read` | `agentctl run --read-only`, `agentctl check` | read | write | write |
+| Used by | Contents | Pull requests | Issues |
+|---|---|---|---|
+| `agentctl run`, `agentctl check`, `agentctl github-check` | write | write | write |
 
-A `write` token can push branches and comment or label on issues, but cannot open, review or merge a pull request through the permissions it holds. A `read` token cannot push and can review. One caveat: GitHub's merge endpoint asks only for Contents: write, so a `write` token can merge a pull request through the API unless the `main-merge` ruleset is applied. See step 5.2 and the [GitHub suggestions](suggestions/github.md).
+The token can push branches, open pull requests and comment on them, and comment on and label issues. Metadata: read comes with every token.
+
+There used to be a second, `read` token that could not push, and the default token could not open pull requests. Runs on GitHub showed the split protected little: the `read` token could open pull requests anyway, reviewers can run with no token at all, and what stops a merge to the default branch or a change to a tag is the rulesets (a merge through the API was refused by `main-merge`), not the token. A lead agent also needs to open pull requests. So there is one token, and the rulesets of step 5.2 are what keep the default branch and the tags safe. Without them this token can merge a pull request through the API and approve one; see the [GitHub suggestions](suggestions/github.md).
 
 ### 5.1 Put the App's id and key on the Mac
 
@@ -165,7 +166,7 @@ Then ask a repository admin to apply the suggested rulesets (see [GitHub suggest
 agentctl rulesets OWNER/REPO
 ```
 
-Expect `created ruleset 'main'`, `created ruleset 'main-merge'` and `created ruleset 'tags'` (or `updated` on a second run). It needs `gh` signed in as an admin of that repository. Private repositories need a paid GitHub plan for rulesets. This step is optional for setup but the checklist section D tests it, and without `main-merge` a push token can merge a pull request through the API.
+Expect `created ruleset 'main'`, `created ruleset 'main-merge'` and `created ruleset 'tags'` (or `updated` on a second run). It needs `gh` signed in as an admin of that repository. Private repositories need a paid GitHub plan for rulesets. This step is optional for setup but the checklist section D tests it, and without `main-merge` the agent token can merge a pull request through the API.
 
 ## 6. Run `agentctl setup`
 
@@ -241,7 +242,7 @@ cd ~/dev/REPO && agentctl check
 
 It creates a fresh sandbox, copies the kit's tools in, runs `agentctl doctor --inside` there, and removes the sandbox. Expect one line per check: no private host folder visible, the host repository mounted read-only, no SSH or cloud credential folders, no usable SSH agent, no real GitHub token in the environment, and `https://example.com` blocked. All should say `ok`. Before that, the script probes the network from inside the new sandbox. Through the proxy, `https://github.com/` must answer, and `https://example.com/` and `https://registry.npmjs.org/` must not. Around the proxy (`curl --noproxy '*'`), `https://example.com/` and `https://1.1.1.1/` (by name and by address) must not answer at all. If one that should be blocked answers, the run stops and names the URL.
 
-`agentctl check codex` does the same for Codex, and `agentctl check ollama` for Ollama. The check uses the `read` token.
+`agentctl check codex` does the same for Codex, and `agentctl check ollama` for Ollama. The check uses the same token as a run.
 
 Then an interactive run. It opens a shell in a new sandbox made for Claude Code (the default harness):
 
@@ -261,7 +262,6 @@ Options, all optional and in any order after the harness:
 |---|---|
 | `claude`, `codex`, `ollama` | The agent the sandbox is made for (its login and, for Claude Code, its deny rules). Default `claude` |
 | `--agent` | Start the agent interactively instead of a shell |
-| `--read-only` | The `read` token: cannot push, can review pull requests |
 | `--build-network` | Also allow the package registries in `sandbox/allowlist-build.txt` |
 | `--settings FILE` | Use this Claude Code settings file instead of `sandbox/claude-settings.json` |
 | `--label NAME` | A name for the run (a-z, 0-9, `-`; at most 20 characters), part of the sandbox's name |
@@ -304,7 +304,7 @@ The sandbox's GitHub token is replaced every 45 minutes, so a run can last as lo
 | What you see | Meaning | What to do |
 |---|---|---|
 | git: `fatal: Authentication failed for 'https://github.com/…'` or `could not read Username … terminal prompts disabled`; `gh` or the API: `HTTP 401: Bad credentials` | The token has expired or none was injected: the refresh did not work. A fault of the kit or of sbx, not a refusal | Note how long the sandbox had been running, and whether the Mac slept, and report it |
-| git: `remote: Permission to OWNER/REPO.git denied to …[bot]` and `The requested URL returned error: 403` | The token is valid but may not push (a `--read-only` run) | The boundary doing its job; do not retry |
+| git: `remote: Permission to OWNER/REPO.git denied to …[bot]` and `The requested URL returned error: 403` | The token is valid but may not push: the App lacks Contents: Read and write, or its installation has not accepted it | Check the App's permissions (step 5) and accept them on the installation |
 | git: `remote: error: GH013: Repository rule violations found` and `! [remote rejected] … (push declined due to repository rule violations)` | A ruleset refused the push (the default branch, a tag) | The boundary doing its job; do not retry |
 | `gh` or the API: `HTTP 404` for a repository you know exists | The token is for one repository only, and this is another | As intended |
 | `gh` or the API: `HTTP 403` with `rate limit` in the message | GitHub's rate limit, not a refusal | Wait and try again later |
@@ -347,7 +347,7 @@ To upgrade, update your clone of the kit, read the change, and install the new c
 cd ~/dev/agent-sandbox-kit && git pull && ./install.sh
 ```
 
-The old version stays installed; `current` moves. Re-run `agentctl setup` if the release notes or the commit message say the machine setup changed, and the [checklist](checklist.md) after any change to the sandbox script, the token profiles or the allowlists. Each run rewrites its token helpers, so they follow the version that runs.
+The old version stays installed; `current` moves. Re-run `agentctl setup` if the release notes or the commit message say the machine setup changed, and the [checklist](checklist.md) after any change to the sandbox script, the token's permissions or the allowlists. Each run rewrites its token helpers, so they follow the version that runs.
 
 To go back, install the earlier commit again, or run it for one command with `AGENT_SANDBOX_KIT_VERSION=<sha>`.
 

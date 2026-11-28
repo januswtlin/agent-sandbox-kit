@@ -13,11 +13,11 @@ Grant the App these repository permissions and nothing else:
 | Permission | Level | Why |
 |---|---|---|
 | Contents | Read and write | Read the code; push branches. |
-| Pull requests | Read and write | The `--read-only` profile needs write to review. |
+| Pull requests | Read and write | Open pull requests and comment on them. |
 | Issues | Read and write | Comment and label. |
 | Metadata | Read | Required by GitHub. |
 
-`agentctl run` does not use the App's full permissions. Each run's token is a subset: the default `write` profile asks for contents write, pull requests read, issues write; `--read-only` asks for contents read, pull requests write, issues write. The token is limited to one repository and lasts one hour.
+Each run's token asks for exactly these: contents write, pull requests write, issues write (metadata read comes with it). There is one such set for every run; [setup.md](setup.md), section 5, says why there is no narrower one. The token is limited to one repository and lasts one hour.
 
 Do not grant:
 
@@ -41,10 +41,12 @@ When you install the App, choose "Only select repositories" and pick the reposit
 | Ruleset | Applies to | What it does |
 |---|---|---|
 | `main` | The default branch | Changes only through a pull request; no deletion; no force-push. Nobody bypasses it, admins included. Required approvals are set to 0 so that you can merge your own pull requests; raise the number if your team reviews. |
-| `main-merge` | The default branch | Only repository admins may update it. A push token cannot merge a pull request through the API, because a merge is an update of the branch. |
+| `main-merge` | The default branch | Only repository admins may update it. The agent token cannot merge a pull request through the API, because a merge is an update of the branch. |
 | `tags` | All tags | Only admins may create, move or delete a tag. It also stops a tag named like a branch (for example `origin/main`) from passing for that branch. |
 
 Consequence of `main-merge`: only admins can merge, whoever opens the pull request. On a team where non-admins merge, change that ruleset's bypass list before applying it, and accept that a token with the same role can then merge.
+
+Approvals: with pull requests write, an agent can approve a pull request. If a project requires approving reviews (the `main` ruleset's required approvals above 0), also require review from code owners, and list only people in `CODEOWNERS`. Otherwise the agent's own approval may count toward the number.
 
 ## Repository settings
 
@@ -55,7 +57,7 @@ Consequence of `main-merge`: only admins can merge, whoever opens the pull reque
 
 ## A ruleset for other branches (not shipped)
 
-The kit does not ship this one. If agents work beside people's branches, add a branch ruleset over all branches except a prefix your agents use, for example `agent/**`. Include `~ALL`, exclude `agent/**`, and add the `deletion` and `non_fast_forward` rules, with admins as the only bypass. Then a person's branch cannot be deleted or rewritten by a push token, and agent branches stay free to rewrite. Tell agents to push only to `agent/...` branches ([agents-md.md](agents-md.md)). Untested.
+The kit does not ship this one. If agents work beside people's branches, add a branch ruleset over all branches except a prefix your agents use, for example `agent/**`. Include `~ALL`, exclude `agent/**`, and add the `deletion` and `non_fast_forward` rules, with admins as the only bypass. Then a person's branch cannot be deleted or rewritten by the agent token, and agent branches stay free to rewrite. Tell agents to push only to `agent/...` branches ([agents-md.md](agents-md.md)). Untested.
 
 ## What rulesets cannot do
 

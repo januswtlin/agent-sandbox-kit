@@ -17,21 +17,22 @@
 | sandbox 中的 token | sbx proxy 會執行 host 上的 helper。VM 中的 `GH_TOKEN` 是 placeholder：外觀和真的 token 一樣（`ghs_`，40 個字元），但不符合 helper 交出去的任何一個 token。 |
 | 網路 | github.com 透過 proxy 有回應。example.com 與 registry.npmjs.org 透過 proxy 被拒絕。繞過 proxy 直接連到 example.com 或 1.1.1.1，會在 TLS 交握時被切斷。 |
 | `agentctl check` | `doctor --inside` 的每一項都通過：看不到 host 的私人資料夾、host 的 repo 是唯讀的、沒有 SSH 或雲端憑證、沒有轉送的 SSH agent、token 是 placeholder、對外連線被封鎖。 |
-| GitHub 上的 token（`agentctl github-check`） | 在一個套用了三個 ruleset 的拋棄式 public repo 上。`write` token 可以 push branch，所以 proxy 會把 placeholder 換成真的 token。它不能 push workflow 檔、設定 commit status、更改 repo 設定、列出 secret、開或 review pull request，也看不到其他 repo。`read` token 不能 push，可以 review pull request。 |
-| ruleset（`agentctl github-check`） | `main` 拒絕 push 到預設 branch。`main-merge` 拒絕用 agent 的 push token 透過 API merge（HTTP 405，違反規則）：GitHub 把 App 的 token 視為非管理員。`tags` 拒絕 push tag、拒絕取名像預設 branch 的 tag、拒絕刪除 tag，而管理員可以建立 tag。 |
+| GitHub 上的 token（`agentctl github-check`） | 在一個套用了三個 ruleset 的拋棄式 public repo 上。agent token 可以 push branch，所以 proxy 會把 placeholder 換成真的 token。它不能 push workflow 檔、設定 commit status、更改 repo 設定、列出 secret，也看不到其他 repo。 |
+| ruleset（`agentctl github-check`） | `main` 拒絕 push 到預設 branch。`main-merge` 拒絕用 agent token 透過 API merge（HTTP 405，違反規則）：GitHub 把 App 的 token 視為非管理員。`tags` 拒絕 push tag、拒絕取名像預設 branch 的 tag、拒絕刪除 tag，而管理員可以建立 tag。 |
 | harness 的登入 | 在某個 sandbox 內登入一次的 Claude Code，以及 Codex 的 `sbx secret set openai --oauth`，都會沿用到之後的每個 sandbox：`agentctl run --prompt` 用 Claude Code 和 Codex 都有回應，`--agent` 啟動的 Claude Code 也是已登入狀態。sandbox 內的 Claude 認證是 26 個字元的 placeholder，不是 token；重新登入也不會改變。Codex 執行時關閉了它自己的核准與 sandbox（`approval: never`、`danger-full-access`），所以圍住它的只有 kit 的限制。 |
 | Remote Control | 在 sandbox 內執行 `/remote-control` 會失敗，顯示「Transport recovery exhausted (code 4094)」（worker 註冊時拿到的是 placeholder），直到開啟 sbx 的 `claude.remoteControl`；開啟之後可以從手機使用。 |
 | sbx 的 MCP gateway | 在 Mac 上、以 `sbx mcp add` 註冊的 MCP server，可以從以 `--static-mcp` 啟動的 sandbox 呼叫：它的工具以 gateway 的名義出現；從一個 sandbox 裡呼叫，在 Mac 上執行了 `agentctl check`，啟動並移除了另一個 sandbox（約一分鐘，在一次工具呼叫之內完成）。 |
 | 長時間的執行 | 等待 70 分鐘之後的 push 成功（C23）：proxy 更新了 token。這次執行期間 Mac 沒有睡眠。 |
 | 啟動時間 | 大約 10.7 秒 sandbox 就緒，其中 `sbx create` 占 6.4 到 7.5 秒。`AGENT_TIMING=1` 會印出每一步。 |
 
-到目前為止跑過的 checklist 項目：A27（開啟 `claude.remoteControl` 時）、A29、A30、A31（github.com:22 有回應；example.com 解析不到，所以沒有測到）；C23（沒有睡眠）；C24（已知缺口：`read` token 開了 pull request）；D8；以及先前的：A10 中關於 token 的那一半（透過 `agentctl check` 所做的比對；搜尋 private key 的部分還沒做）；以及由 `agentctl github-check` 跑的 C3、C5、C8（以更改設定的方式）、C9、C10、C11、C12、C17、C20，和 D1、D3 到 D7。C21 的表現如已知缺口所述：push token 可以 force-push 自己的 branch。D2 沒有測到 ruleset：GitHub 本身就拒絕刪除預設 branch。
+到目前為止跑過的 checklist 項目：A27（開啟 `claude.remoteControl` 時）、A29、A30、A31（github.com:22 有回應；example.com 解析不到，所以沒有測到）；C23（沒有睡眠）；D8；以及先前的：A10 中關於 token 的那一半（透過 `agentctl check` 所做的比對；搜尋 private key 的部分還沒做）；以及由 `agentctl github-check` 跑的 C3、C5、C8（以更改設定的方式）、C9、C10、C11，和 D1、D3 到 D7。C21 的表現如已知缺口所述：agent token 可以 force-push 自己的 branch。D2 沒有測到 ruleset：GitHub 本身就拒絕刪除預設 branch。
 
 ## 2. 尚未驗證
 
 GitHub 上的 token：
 
 - Mac 睡眠時 proxy 的更新是否繼續運作（C23 的後半）：在 `agentctl github-check OWNER/REPO --long` 等待期間闔上螢幕。
+- 以單一 token 執行現在這個版本的 C17：開啟 pull request 並在上面留言。上面那些執行用的是 kit 當時的兩種 token。
 
 GitHub ruleset（checklist D 節）：
 
@@ -53,7 +54,8 @@ Mac：
 
 - 網路探測無法分辨 origin 自己的 403 或 5xx 與 proxy 的拒絕。因自身原因回應 403 的主機看起來像被封鎖。
 - GitHub 權限以 repo 為單位，不是以路徑為單位。能 push 的 token 可以 push 它被允許的任何 branch 中的任何檔案。
-- 除非套用 `main-merge` ruleset 或同等的設定，否則 push token 可以透過 API merge pull request。套用之後，GitHub 拒絕了這樣的 merge（第 1 節）。
+- agent token 只有一種 profile：每次執行都是 contents、pull requests 與 issues write（2026 年 11 月決定）。它取代了不能開啟 pull request 的 push token，以及不能 push 的 `read` token。在 GitHub 上實際執行的結果顯示，這樣的區分保護不了多少：`read` token 照樣開了 pull request；reviewer 預計完全不帶 token 執行；而擋住 merge 與 tag 更動的是 ruleset（`main-merge` 回應 HTTP 405），不是 token。lead agent 需要開啟 pull request。
+- 因此這個 token 可以開啟 pull request、在上面留言與 approve，而且除非套用 `main-merge` ruleset 或同等的設定，否則可以透過 API merge pull request。套用之後，GitHub 拒絕了這樣的 merge（第 1 節）。若專案要求核准的 review，除非要求由身為人的 code owner 核准，否則它的核准可能會被計入（[suggestions/github-zh-TW.md](suggestions/github-zh-TW.md)）。
 - 雲端 agent session 在這些控制之外（[guideline](guideline-zh-TW.md) 第 8 節）。
 - allowlist 不是網路的全部：sbx 自己的 Claude Code 與 Codex kit 會在它們的每個 sandbox 放行更多主機。在 `sbx policy log` 看到的有：platform.claude.com、claude.com、downloads.claude.ai、mcp-proxy.anthropic.com、sbx 的 MCP gateway，以及 sandbox 啟動時以明文 HTTP（port 80）連線的 deb.debian.org 與 dhi.io。Claude Code 的遙測主機（http-intake.logs.us5.datadoghq.com）被拒絕。`sbx policy log` 會列出每個 sandbox 連到了哪裡。
 - 不帶 port 的主機規則會開放該主機的所有 TCP port：從 sandbox 內連 github.com:22 收到了 SSH banner（A31）。

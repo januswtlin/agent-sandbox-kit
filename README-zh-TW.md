@@ -24,14 +24,14 @@
 | `agentctl setup` | 每台 Mac 只做一次。鎖定 Docker Sandboxes：關閉 SSH agent 轉送、關閉共用 skill、套用全部封鎖的網路 preset，以及基本允許清單。 |
 | `agentctl run [claude\|codex\|ollama]` | 在 repo 內執行。為它啟動一個全新的 sandbox，並在裡面開一個 shell，由你在那裡啟動 agent。`--agent` 直接進入 agent，`--prompt TEXT` 無人值守執行。執行結束時移除 sandbox。 |
 | `agentctl check [HARNESS]` | 啟動一個全新的 sandbox，從裡面執行邊界檢查，然後移除它。 |
-| `agentctl github-check OWNER/REPO` | 只用於拋棄式 repo：以 `write` 與 `read` token，實際嘗試 checklist C、D 節所說 agent 在 GitHub 上必須能做與絕不能做的事，然後移除它所建立的東西。 |
+| `agentctl github-check OWNER/REPO` | 只用於拋棄式 repo：以 agent token，實際嘗試 checklist C、D 節所說 agent 在 GitHub 上必須能做與絕不能做的事，然後移除它所建立的東西。 |
 | `agentctl doctor` | 檢查這台 Mac 的衛生狀況：repo 位置、Full Disk Access、備份、是否已安裝 Docker Sandboxes、host 上的 agent CLI。 |
 
 `agentctl run` 會拒絕以下情況：origin 不是單純的 GitHub URL、URL 內含認證資訊，以及 git config 設有 `http.*extraheader` 的 repo。Ollama 只對單一 sandbox 開放，而且只用於 `agentctl run ollama`。
 
 `agentctl clean` 會移除目前這個 repo 的執行所遺留的 sandbox（被中止，或 Mac 重新啟動），只在沒有執行正在進行時使用。另有兩個給管理員用：`agentctl rulesets [OWNER/REPO]` 套用建議的 GitHub ruleset，`agentctl version` 顯示已安裝的版本。
 
-常用的 `run` 選項：`--agent`（直接啟動 agent，而不是開 shell）、`--read-only`（不能 push 的 token）、`--build-network`（同時允許套件 registry）、`--settings FILE`（Claude Code 的 deny rule）、`--label NAME`、`--prompt TEXT`。
+常用的 `run` 選項：`--agent`（直接啟動 agent，而不是開 shell）、`--build-network`（同時允許套件 registry）、`--settings FILE`（Claude Code 的 deny rule）、`--label NAME`、`--prompt TEXT`。
 
 ## 安裝
 
