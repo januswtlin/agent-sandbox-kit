@@ -129,9 +129,9 @@ checklist 有一節是談這個的。
 
 ## 9. 尚未驗證
 
-kit 中沒有任何東西在真正的 Docker Sandboxes、GitHub 或 Mac 上執行過。特別是：
+到目前為止，只有 `agentctl setup` 碰過真正的 Docker Sandboxes（sbx v0.54.1，2026 年 11 月），而且只到 preset 那一步。其他東西都還沒在真正的 Docker Sandboxes、GitHub 或 Mac 上執行過。特別是：
 
-- `sbx` 指令與選項（`create --clone`、`secret set --command --refresh`、`policy init deny-all`、`exec`、`cp`、`rm`）依據 2026 年 11 月閱讀的文件撰寫。名稱和行為可能不同。
+- `sbx` 指令與選項（`create --clone`、`secret set --command --refresh`、`exec`、`cp`、`rm`）依據 2026 年 11 月閱讀的文件撰寫。名稱和行為可能不同。`policy init deny-all`、`policy reset --force` 與全域的 `--no-input` 旗標已對照 sbx v0.54.1 的說明確認。
 - token helper 是否由 proxy 執行、placeholder 是否在送出時被換掉，以及真正的 token 是否從未出現在 VM 內。
 - 全部封鎖的 preset 是否擋住檢查所預期的東西，以及每個 sandbox 的 Ollama 規則（`agentctl run ollama`）是否只為該 sandbox 開啟 host 的 Ollama port。
 - host 的 Ollama 是否能從 VM 連到，以及 `sandbox/codex-config.example.toml` 中的 Codex 設定是否為最新。
@@ -148,6 +148,7 @@ kit 中沒有任何東西在真正的 Docker Sandboxes、GitHub 或 Mac 上執�
 - 除非套用 `main-merge` ruleset 或同等的東西，否則 push token 可以透過 API merge pull request。
 - 雲端 agent session 在這些控制之外（第 8 節）。
 - 每個允許的 host 同時也是一條出路：github.com（帶著 agent 自己帶的認證資訊）、claude.ai、chatgpt.com。探測看不到這一點。
+- sbx 依連線所指名的主機名稱（TLS SNI 或 HTTP Host）比對網路規則。依它自己的文件，與允許的主機共用位址（例如同一個 CDN）的被拒主機，在某些情況下仍然連得到：proxy 不解密的連線、明文連線上的後續請求，以及沒有指名主機的連線。請把 allowlist 視為涵蓋同一組位址後面的所有主機。
 - agent push 的 branch 會執行任何既有的 `on: push` workflow，並帶著 repo 的 secret 和 `GITHUB_TOKEN`。請把 secret 放在僅限預設 branch 的 environment 中，絕不要放成 push workflow 可以取用的 repo secret。
 - 建議的 ruleset 只保護預設 branch 和 tag。agent 可以對其他 branch 做 force-push 或刪除，包括別人的 pull request branch。[suggestions/github-zh-TW.md](suggestions/github-zh-TW.md) 描述了一個針對這點的 ruleset；kit 不提供它。
 - Claude Code 的 deny rule 只是方便用的功能，不是控制。它們很容易繞過，而且 agent 可以在 VM 內改寫設定檔。不要把它們算成一層。它們不適用於 Codex 或 Ollama。
