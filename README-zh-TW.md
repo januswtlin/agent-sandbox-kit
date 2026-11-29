@@ -29,7 +29,7 @@
 
 `agentctl run` 會拒絕以下情況：origin 不是單純的 GitHub URL、URL 內含認證資訊，以及 git config 設有 `http.*extraheader` 的 repo。Ollama 只對單一 sandbox 開放，而且只用於 `agentctl run ollama`。
 
-`agentctl clean` 會移除目前這個 repo 的執行所遺留的 sandbox（被中止，或 Mac 重新啟動），只在沒有執行正在進行時使用。另有兩個給管理員用：`agentctl rulesets [OWNER/REPO]` 套用建議的 GitHub ruleset，`agentctl version` 顯示已安裝的版本。
+`agentctl clean` 會移除目前這個 repo 的執行所遺留的 sandbox（被中止，或 Mac 重新啟動），只在沒有執行正在進行時使用。另有兩個給管理員用：`agentctl rulesets [OWNER/REPO] [--main-merge]` 套用建議的 GitHub ruleset（`--main-merge` 另外讓 agent token 無法 merge），`agentctl version` 顯示已安裝的版本。
 
 常用的 `run` 選項：`--agent`（直接啟動 agent，而不是開 shell）、`--build-network`（同時允許套件 registry）、`--settings FILE`（Claude Code 的 deny rule）、`--label NAME`、`--prompt TEXT`、`--prompt-file FILE`、`--no-token`（sandbox 裡完全沒有 GitHub token）、`--mcp NAME`（接上用 `sbx mcp add` 登記過的 host MCP server）、`--json`（無人值守執行結束時，在 stdout 印出一行 JSON）。
 

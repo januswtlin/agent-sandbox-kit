@@ -906,7 +906,8 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
         pr) gh_pr="$value" ;; pr_opened) gh_pr_opened="$value" ;; tag) gh_tag="$value" ;; rulesets) gh_rulesets="$value" ;;
       esac
     done < "$prep_file"
-    [ "$gh_rulesets" = "yes" ] || echo "note: the main, main-merge and tags rulesets are not all active on $full; section D is skipped (agentctl rulesets $full)." >&2
+    [ "$gh_rulesets" != "no" ] || echo "note: the main and tags rulesets are not both active on $full; section D is skipped (agentctl rulesets $full)." >&2
+    [ "$gh_rulesets" != "base" ] || echo "note: main-merge is not applied on $full, so the agent token can merge; D3 is skipped." >&2
     [ -n "$gh_pr" ] || echo "note: no mergeable pull request could be opened as you; D3 is skipped." >&2
     [ -n "$gh_pr_opened" ] || echo "note: no pull request could be opened as you; C17's comment is skipped." >&2
     echo "Trying the agent token in a fresh sandbox..." >&2

@@ -136,7 +136,7 @@ AGENT_SANDBOX_KIT_VERSION=<sha> agentctl version
 
 這個 token 可以 push branch、開啟 pull request 並在上面留言，以及在 issue 上留言與加 label。每個 token 都附帶 Metadata: read。
 
-以前還有第二種不能 push 的 `read` token，而預設的 token 不能開啟 pull request。在 GitHub 上實際執行的結果顯示，這樣的區分保護不了多少：`read` token 照樣能開啟 pull request，而擋住 merge 進預設 branch、擋住更動 tag 的是 ruleset（透過 API 的 merge 被 `main-merge` 拒絕），不是 token。會開啟 pull request 的 agent 需要 pull requests write。所以現在只有一種 token，保護預設 branch 與 tag 的是步驟 5.2 的 ruleset。沒有 ruleset 時，這個 token 可以透過 API merge pull request。它也可以 approve pull request，而且它的核准可能會被計入所需的核准數；請見 [GitHub suggestions](suggestions/github-zh-TW.md)。
+以前還有第二種不能 push 的 `read` token，而預設的 token 不能開啟 pull request。在 GitHub 上實際執行的結果顯示，這樣的區分保護不了多少：`read` token 照樣能開啟 pull request，而擋住 merge 進預設 branch、擋住更動 tag 的是 ruleset（透過 API 的 merge 被 `main-merge` 拒絕），不是 token。會開啟 pull request 的 agent 需要 pull requests write。所以現在只有一種 token，保護預設 branch 與 tag 的是步驟 5.2 的 ruleset。除非套用 `main-merge`，這個 token 可以透過 API merge pull request。它也可以 approve pull request，而且它的核准可能會被計入所需的核准數；請見 [GitHub suggestions](suggestions/github-zh-TW.md)。
 
 ### 5.1 把 App 的 id 與 key 放到 Mac 上
 
@@ -166,7 +166,7 @@ mv ~/Downloads/YOUR_APP.private-key.pem ~/.config/agent-app/key.pem && chmod 600
 agentctl rulesets OWNER/REPO
 ```
 
-預期會看到 `created ruleset 'main'`、`created ruleset 'main-merge'` 與 `created ruleset 'tags'`（第二次執行則是 `updated`）。它需要 `gh` 以該 repo 管理員的身分登入。私有 repo 需要付費的 GitHub 方案才能使用 ruleset。這個步驟對設定而言是選用的，但 checklist 的 D 區會測試它，而且沒有 `main-merge` 時，agent token 可以透過 API merge pull request。
+預期會看到 `created ruleset 'main'` 與 `created ruleset 'tags'`（第二次執行則是 `updated`）。加上 `--main-merge` 會一併套用 `main-merge`，讓 agent token 無法 merge；什麼時候需要它，請見 [GitHub suggestions](suggestions/github-zh-TW.md)。它需要 `gh` 以該 repo 管理員的身分登入。私有 repo 需要付費的 GitHub 方案才能使用 ruleset。這個步驟對設定而言是選用的，但 checklist 的 D 區會測試它。
 
 ## 6. 執行 `agentctl setup`
 
@@ -283,9 +283,9 @@ prompt 很長時，把它放進 Mac 上的一個檔案，改用 `--prompt-file F
 
 **不帶 token。** 不需要 GitHub 任何東西的執行，可以完全不帶 token：`--no-token`。它的意思是 kit 不提供 GitHub secret：kit 不會為 sandbox 設定它的 `github` secret，也不寫 token helper，所以 sbx proxy 沒有 kit 的東西可以替換。這樣的執行不需要 App 的 id 和 key。sbx 是在 sandbox 之外、在它的 proxy 加上 secret，所以在 sbx 中對所有 sandbox 設定的 `github` secret 仍然會送進來。因此 kit 在建立 sandbox 之前會讀取 `sbx secret ls`，只要它列出一個沒有指名任何 kit sandbox（`ag-...`）的 `github` secret，或根本無法列出 secret，就拒絕 `--no-token`。這份清單的格式還沒驗證，所以這項檢查在無法判斷時一律拒絕。在終端機和 log 中標出 sandbox 名稱的那一行會寫 `token=none`（帶 token 時是 `token=app`）。作為第二層，網路探測之後，kit 會在 sandbox 裡的 login shell 問 GitHub（`sandbox/github-probe.sh`，透過 `sbx exec`）：`https://api.github.com/user`，以及照 git 走 https 時的方式請求這次執行的 repo 的 `git-receive-pack`，各自一次不帶 Authorization header，再對 `GH_TOKEN` 和 `GITHUB_TOKEN` 中每個有值的變數各一次（sbx 會在每個 sandbox 設定一個背後什麼都沒有的 `GH_TOKEN` placeholder）。只有每個回應都是 HTTP 401 才啟動：2xx 表示 request 背後有 credential，其他回應則什麼都無法確認，兩者都會停止執行。探測看到的是 `sbx exec` 的環境；agent 自己的行程（`sbx run`）是否拿到一樣的環境，還沒驗證（checklist A32）。agent 仍然可以讀取 public repo，但不能 push。`agentctl check` 和 `agentctl github-check` 一律使用 token。
 
-**MCP server。** `--mcp NAME` 每個 server 給一次，會接上你在 Mac 上用 `sbx mcp add` 登記過的 MCP server：kit 會把 `--static-mcp NAME` 傳給 `sbx create`。Docker 的文件記載的是 `sbx run` 的這個旗標；`sbx create` 是否接受它，還沒驗證。名稱只能用 a-z、0-9 和 `-`，最多 40 個字元。用 `--mcp` 給的 MCP server 在 sandbox 之外、在 Mac 上執行，使用你的權限以及它自己持有的 credential，`--no-token` 不會影響這些：它的工具能做的事，agent 都能透過它們做到。只接上你願意讓 agent 使用其每一個工具的 server。
+**MCP server。** `--mcp NAME` 每個 server 給一次，會接上你在 Mac 上用 `sbx mcp add` 登記過的 MCP server：kit 會把 `--static-mcp NAME` 傳給 `sbx create`，而它接受這個旗標（已在 sbx v0.54.1 上看過）。名稱只能用 a-z、0-9 和 `-`，最多 40 個字元。用 `--mcp` 給的 MCP server 在 sandbox 之外、在 Mac 上執行，使用你的權限以及它自己持有的 credential，`--no-token` 不會影響這些：它的工具能做的事，agent 都能透過它們做到。只接上你願意讓 agent 使用其每一個工具的 server。
 
-**交回的檔案。** 執行留在 sandbox 中 `/tmp/agentctl-output/` 的東西，會在執行結束時（任何模式）、sandbox 被移除之前複製到 Mac。目的地是 `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/LABEL-HARNESS-STAMP.out/`，就在這次執行的 log 旁邊，執行會印出 `output: <path>`。複製過來的只是資料，不會有任何東西執行它。sandbox 透過 `sbx exec NAME -- tar -C /tmp/agentctl-output -cf - .` 的輸出，把資料夾以 tar archive 送出，由 kit 自己在 Mac 上解開，所以 `sbx` 不會在 Mac 上寫入任何東西：只接受一般檔案和資料夾，絕不接受絕對路徑或含有 `..` 的路徑，放進一個只有你能讀取的新資料夾（mode 700），每個檔案都是 mode 600。archive 裡的其他東西（例如 symbolic link、hard link 或 device）會被略過並發出警告。輸出最多 50 MB：kit 先問 sandbox 的 `du`，再在資料送達時計算 byte 數，真正把關的是後者；超過上限時什麼都不保留。複製最多花 120 秒（`AGENT_OUTPUT_TIMEOUT`），複製期間或之後移除 sandbox 期間收到的 signal，都不會中斷移除。移除本身最多花 120 秒（`AGENT_RM_TIMEOUT`）；超過時會被停止，並警告你執行 `agentctl clean`。複製失敗只是警告，不會改變執行的結束狀態。sandbox 中沒有這個資料夾時，不會複製任何東西。複製期間 sandbox 仍持有它的 token：kit 不知道有哪個 sbx 指令能從執行中的 sandbox 收回 secret。`sbx exec` 是否原封不動地傳遞二進位輸出，還沒驗證（checklist A33）。
+**交回的檔案。** 執行留在 sandbox 中 `/tmp/agentctl-output/` 的東西，會在執行結束時（任何模式）、sandbox 被移除之前複製到 Mac。目的地是 `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/LABEL-HARNESS-STAMP.out/`，就在這次執行的 log 旁邊，執行會印出 `output: <path>`。複製過來的只是資料，不會有任何東西執行它。sandbox 透過 `sbx exec NAME -- tar -C /tmp/agentctl-output -cf - .` 的輸出，把資料夾以 tar archive 送出，由 kit 自己在 Mac 上解開，所以 `sbx` 不會在 Mac 上寫入任何東西：只接受一般檔案和資料夾，絕不接受絕對路徑或含有 `..` 的路徑，放進一個只有你能讀取的新資料夾（mode 700），每個檔案都是 mode 600。archive 裡的其他東西（例如 symbolic link、hard link 或 device）會被略過並發出警告。輸出最多 50 MB：kit 先問 sandbox 的 `du`，再在資料送達時計算 byte 數，真正把關的是後者；超過上限時什麼都不保留。複製最多花 120 秒（`AGENT_OUTPUT_TIMEOUT`），複製期間或之後移除 sandbox 期間收到的 signal，都不會中斷移除。移除本身最多花 120 秒（`AGENT_RM_TIMEOUT`）；超過時會被停止，並警告你執行 `agentctl clean`。複製失敗只是警告，不會改變執行的結束狀態。sandbox 中沒有這個資料夾時，不會複製任何東西。複製期間 sandbox 仍持有它的 token：kit 不知道有哪個 sbx 指令能從執行中的 sandbox 收回 secret。
 
 **JSON。** 搭配 `--prompt` 或 `--prompt-file` 時，`--json` 會在 sandbox 移除之後，在 stdout 印出剛好一行 JSON。指令印出的其他東西都到 stderr：
 
@@ -295,25 +295,7 @@ prompt 很長時，把它放進 Mac 上的一個檔案，改用 `--prompt-file F
 
 使用 `--no-token` 時 `token` 是 `false`。`output` 是交回檔案所在的資料夾，或 `null`。`status` 是執行的結束狀態，指令本身也以它結束。不論執行如何結束都會印出這一行：啟動失敗時、被 signal 停止時（signal 會轉送下去，並先移除 sandbox），以及在 sandbox 命名之前就被拒絕時，例如選項錯誤或缺少 App；這時 `sandbox` 和其他尚未知道的欄位都是 `null`。執行本身在一個子行程中進行，它的 stdout 是指令的 stderr，所以它啟動的任何東西都不會讓你的 stdout 保持開啟。使用 `--json` 時，Ctrl-C 結束的執行狀態是 143，不是 130，因為子行程是用 TERM 停止的。
 
-**讓互動式執行撐過一個終端機。** 在 tmux 裡啟動它，關掉終端機後它仍會繼續執行：
-
-```bash
-tmux new -d -s NAME 'cd ~/dev/REPO && agentctl run --agent --label NAME'
-```
-
-從 Mac 上任何終端機重新接上：
-
-```bash
-tmux attach -t NAME
-```
-
-結束它：
-
-```bash
-tmux kill-session -t NAME
-```
-
-結束 tmux session 會對執行送出 hangup，kit 的 hangup 處理會移除 sandbox，和關掉終端機視窗時一樣。這還沒有用 tmux 驗證過：`kill-session` 之後，用 `sbx ls` 確認這次執行的 `ag-...` sandbox 沒有留下（checklist A35）。
+**長時間存活的互動式執行。** 執行要存活多久，就讓它的終端機視窗開著多久。關閉視窗會結束這次執行並移除它的 sandbox（checklist A20、A28）。
 
 `agentctl run` 在下列情況會拒絕啟動：
 

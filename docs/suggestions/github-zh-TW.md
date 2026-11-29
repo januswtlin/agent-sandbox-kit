@@ -36,15 +36,17 @@ webhook 保持關閉，callback URL 留空。把 App 設為私有（"Only on thi
 
 ## 三個 ruleset
 
-`agentctl rulesets [OWNER/REPO]` 依據 `github/rulesets/*.json`，在單一 repo 上建立或更新這些 ruleset。由 repo 管理員（是人，不是 agent）執行。它需要以該管理員身分登入的 `gh` CLI。私有 repo 需要付費的 GitHub 方案（Team 或以上）才能使用 ruleset。
+`agentctl rulesets [OWNER/REPO]` 依照 `github/rulesets/*.json`，在一個 repo 上建立或更新 `main` 與 `tags`；加上 `--main-merge` 時也包括 `main-merge`。由 repo 管理員（人，不是 agent）執行。它需要以該管理員身分登入的 `gh` CLI。私有 repo 需要付費的 GitHub 方案（Team 或以上）才能使用 ruleset。
 
 | Ruleset | Applies to | What it does |
 |---|---|---|
 | `main` | 預設 branch | 變更只能經由 pull request；不可刪除；不可 force-push。沒有人可以繞過，管理員也一樣。所需的核准數設為 0，讓你可以 merge 自己的 pull request；如果你的團隊有做 review，請調高這個數字。 |
-| `main-merge` | 預設 branch | 只有 repo 管理員可以更新它。agent token 無法透過 API merge pull request，因為 merge 就是更新該 branch。 |
+| `main-merge`（選用） | 預設 branch | 只有 repo 管理員可以更新它。agent token 無法透過 API merge pull request，因為 merge 就是更新該 branch。 |
 | `tags` | 所有 tag | 只有管理員可以建立、移動或刪除 tag。它也能防止名稱像 branch 的 tag（例如 `origin/main`）被當成那個 branch。 |
 
-`main-merge` 的後果：不論誰開 pull request，只有管理員能 merge。如果在你的團隊中是非管理員在 merge，請在套用前修改該 ruleset 的 bypass 清單，並接受之後擁有相同角色的 token 也能 merge。
+要不要套用 `main-merge`，取決於預設 branch 是什麼。沒有它，agent token 可以 merge，而 `main` 仍會把每一次 merge 留在歷史裡，所以錯誤的 merge 可以 revert。只要預設 branch 不是正式環境，這樣就夠了：推送到它不會觸發正式環境的部署（正式環境的 secret 放在需要人核准的 environment 裡），而且它的程式碼不在 sandbox 之外的 Mac 上執行。其中任何一點不成立，或你希望每一次 merge 都由人來做時，就套用 `main-merge`。
+
+`main-merge` 的後果：不論誰開 pull request，只有管理員能 merge。如果在你的團隊中是非管理員在 merge，請在套用前修改該 ruleset 的 bypass 清單，並接受之後擁有相同角色的 token 也能 merge。`agentctl rulesets` 不會動已經存在的 `main-merge`；要停止使用它，請在 repo 的設定（Rules、Rulesets）中停用或刪除它。
 
 核准：持有 pull requests write 的 agent 可以 approve pull request，而且它的核准可能會被計入所需的核准數。要求 code owner 的 review 並不會改變這一點：它只是額外要求其中一個核准必須來自 code owner。在要求兩個核准並要求 code owner review 時，agent 的核准加上一位 code owner 的核准就足夠了。所以請把 agent 的核准當成毫無價值：如果你要 N 個人核准，就要求 N + 1 個核准；或者要求 code owner 的 review，並在 `CODEOWNERS` 中只列出人，這樣可以確保至少有一個人，再把 agent 的核准考慮進去來設定核准數。pull requests write 也讓 agent 可以關閉或重新開啟任何 pull request、編輯它的標題與內文，以及 dismiss review（GitHub 的 API 對 dismiss review 要求的是 pull requests write）。
 

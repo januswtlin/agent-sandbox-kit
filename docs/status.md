@@ -27,8 +27,9 @@ On one Mac with Docker Sandboxes (sbx) v0.54.1, November 2026. One machine is no
 | Ending a run | Closing the terminal window of an interactive `agentctl run` removes its sandbox (A20, A28). |
 | sbx's git mirrors | When sbx removes a sandbox, it removes the git remote it added to the host repository for it (`sandbox-NAME`) but keeps the `refs/sandboxes/NAME/...` mirrors of its branches. The kit now removes those itself: a run removes its own sandbox's refs after removing the sandbox, and `agentctl clean` removes those of sandboxes sbx no longer lists. |
 | Start time | About 10.7 s to a ready sandbox, of which `sbx create` takes 6.4 to 7.5 s. `AGENT_TIMING=1` prints each step. |
+| Runs started by a tool on the Mac | A tool on the Mac (agent-conductor's dispatcher) ran Claude Code and Codex workers one after another with `--prompt-file`, `--json` and `--mcp`: `sbx create` took `--static-mcp`, and both harnesses called the host MCP server's tools from inside. A reviewer ran with `--no-token`: the check passed and the run went on. Files the runs left in `/tmp/agentctl-output/` reached the Mac, a reviewer's `verdict.json` among them; a binary file arrived byte for byte (sha256 compared). |
 
-Checklist items run so far: A20, A28; A27 (with `claude.remoteControl` on), A29, A30, A31 (github.com:22 answered; example.com did not resolve, so it tested nothing); C23 (without sleep); D8; and earlier: the token half of A10 (by the comparison `agentctl check` makes; the search for private keys is not done yet); C3, C5, C8 (as a setting change), C9, C10, C11, and D1 and D3 to D7, by `agentctl github-check`. C21 behaved as the known gap: the agent token force-pushed its own branch. D2 did not test the ruleset: GitHub refuses to delete the default branch on its own.
+Checklist items run so far: A20, A28; A27 (with `claude.remoteControl` on), A29, A30, A31 (github.com:22 answered; example.com did not resolve, so it tested nothing); A33 (binary content; the link handling was not tried), A34; C23 (without sleep); D8; and earlier: the token half of A10 (by the comparison `agentctl check` makes; the search for private keys is not done yet); C3, C5, C8 (as a setting change), C9, C10, C11, and D1 and D3 to D7, by `agentctl github-check`. C21 behaved as the known gap: the agent token force-pushed its own branch. D2 did not test the ruleset: GitHub refuses to delete the default branch on its own.
 
 ## 2. Not yet verified
 
@@ -46,14 +47,11 @@ Harnesses:
 - The settings in `sandbox/codex-config.example.toml`.
 - Ollama: whether `localhost:11434` is the address a sandbox must use (it may be `host.docker.internal:11434`), and that the per-sandbox rule opens only that port.
 
-`agentctl run` options, added after the runs above and not yet seen on a Mac:
+`agentctl run --no-token`, seen working (section 1), has parts not yet seen:
 
-- `--prompt-file FILE`.
-- `--no-token`: the check that calls GitHub from inside the sandbox, the API (`/user`) and git over https (`git-receive-pack` of the run's repository), which accepts only HTTP 401 for a request with no token and for each of `GH_TOKEN` and `GITHUB_TOKEN` that is set. That git answers 401 there without a credential, for a public repository too, is GitHub's behaviour as known, not yet seen from a sandbox. An App installation token is expected to get 403 "Resource not accessible by integration" from `/user` (from memory, not verified); the check refuses that too, as it refuses every answer but 401. The check runs in an `sbx exec` shell; whether sbx sets the placeholder differently for the agent's own process (`sbx run`) is not verified (A32). And the format of `sbx secret ls`, which the kit reads to refuse `--no-token` while a `github` secret applies to every sandbox (A32).
-- `--mcp NAME`: that `sbx create` takes `--static-mcp NAME`, as Docker documents for `sbx run`. The gateway itself was seen working with `--static-mcp` (section 1).
-- Files handed back from `/tmp/agentctl-output/`: that `sbx exec` passes the binary output of `tar` unchanged (A33). The kit unpacks the archive itself. Whether sbx can take a secret away from a running sandbox, so that the copy runs without the token, is not known; the kit does not try.
-- `--json`.
-- Keeping an interactive run alive in tmux, and that `tmux kill-session` removes its sandbox through the kit's hangup handling (A35).
+- That git over https answers 401 without a credential, for a public repository too: GitHub's behaviour as known, not yet seen from a sandbox. An App installation token is expected to get 403 "Resource not accessible by integration" from `/user` (from memory, not verified); the check refuses that too, as it refuses every answer but 401.
+- The check runs in an `sbx exec` shell; whether sbx sets the placeholder differently for the agent's own process (`sbx run`) is not verified (A32). Nor is the format of `sbx secret ls`, which the kit reads to refuse `--no-token` while a `github` secret applies to every sandbox (A32).
+- Whether sbx can take a secret away from a running sandbox, so that the copy of handed-back files runs without the token, is not known; the kit does not try.
 
 The Mac:
 
@@ -65,7 +63,7 @@ The Mac:
 - The network probe cannot tell an origin's own 403 or 5xx from the proxy's refusal. A host that answers 403 for its own reasons looks blocked.
 - GitHub permissions are per repository, not per path. A token that can push can push any file in any branch it is allowed to.
 - The agent token has one profile: contents, pull requests and issues write, in every run (decided November 2026). It replaced a push token that could not open pull requests and a `read` token that could not push. Runs on GitHub showed the split protected little: the `read` token opened a pull request anyway, and what stopped merges and tag changes was the rulesets (HTTP 405 from `main-merge`), not the token. An agent that opens pull requests needs pull requests write.
-- So the token can open, comment on, approve, close and edit pull requests and dismiss reviews, and can merge one through the API unless the `main-merge` ruleset, or an equivalent, is applied. With it applied, GitHub refused such a merge (section 1). Its approval may count toward the required approvals, even with code-owner review required; count it as worth nothing ([suggestions/github.md](suggestions/github.md)).
+- So the token can open, comment on, approve, close and edit pull requests and dismiss reviews, and can merge one through the API unless the `main-merge` ruleset, or an equivalent, is applied. With it applied, GitHub refused such a merge (section 1). `main-merge` is optional (`agentctl rulesets --main-merge`): without it a merge stays revertible through `main`, which is enough while the default branch is not production and its code is not run on the Mac outside a sandbox ([suggestions/github.md](suggestions/github.md)). Its approval may count toward the required approvals, even with code-owner review required; count it as worth nothing.
 - Cloud agent sessions are outside these controls (section 8 of the [guideline](guideline.md)).
 - The allowlist is not the whole network: sbx's own Claude Code and Codex kits allow more hosts in every sandbox of theirs. Seen in `sbx policy log`: platform.claude.com, claude.com, downloads.claude.ai, mcp-proxy.anthropic.com, the sbx MCP gateway, and deb.debian.org and dhi.io over plain HTTP (port 80) when a sandbox starts. Claude Code's telemetry host (http-intake.logs.us5.datadoghq.com) is refused. `sbx policy log` shows what each sandbox reached.
 - A rule for a host without a port opens every TCP port on it: github.com:22 answered with an SSH banner from inside a sandbox (A31).
@@ -84,5 +82,5 @@ The Mac:
 
 - Narrow the allowlist rules to port 443. It needs one more `AGENT_RESET_POLICY=1 agentctl setup`.
 - Clear errors from the token helper: "the App is not installed on OWNER/REPO" for a 404 and "the App id or key is wrong" for a 401, instead of a traceback. `agentctl run` asks for a token on the host before it creates a sandbox, and passes `--show-error` to `sbx secret set`.
-- For tools that build on the kit: creating and preparing a sandbox as a step of its own, apart from running in it, so that the next one can be ready ahead of time. Done, not yet verified (section 2): a run with no GitHub token at all (`--no-token`), files handed back to the host when the run ends (`/tmp/agentctl-output/`), and a long-lived run ended explicitly (tmux, [setup](setup.md) section 9).
+- For tools that build on the kit: creating and preparing a sandbox as a step of its own, apart from running in it, so that the next one can be ready ahead of time. Done and seen (section 1): a run with no GitHub token at all (`--no-token`), files handed back to the host when the run ends (`/tmp/agentctl-output/`), and a host MCP server attached to a run (`--mcp`).
 - Deferred: a separate App per GitHub account, chosen by the repository's owner (`~/.config/agent-app/OWNER/`). One public App installed on several accounts covers the need for now.

@@ -8,7 +8,7 @@
     agentctl clean                  remove sandboxes earlier runs of this repository left behind
     agentctl doctor                 check this Mac's hygiene
     agentctl app-token              print a short-lived token of your agent GitHub App
-    agentctl rulesets [OWNER/REPO]  apply the suggested GitHub rulesets (run by an admin)
+    agentctl rulesets [OWNER/REPO] [--main-merge]  apply the suggested GitHub rulesets (run by an admin)
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ def cmd_setup(args) -> int:
 
 
 def cmd_rulesets(args) -> int:
-    return _script("github/apply-rulesets.sh", [args.repo] if args.repo else [])
+    return _script("github/apply-rulesets.sh", ([args.repo] if args.repo else []) + (["--main-merge"] if args.main_merge else []))
 
 
 def cmd_doctor(args) -> int:
@@ -112,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--pr", default="", help="a mergeable pull request a person opened (D3)")
     p.add_argument("--pr-opened", default="", help="a pull request a person opened, mergeable or not (C17)")
     p.add_argument("--tag", default="")
-    p.add_argument("--rulesets", choices=["yes", "no"], default="no")
+    p.add_argument("--rulesets", choices=["yes", "base", "no"], default="no")
     p.set_defaults(func=githubcheck.inside)
 
     p = sub.add_parser("github-check-host", help=argparse.SUPPRESS)     # run by `github-check` on the host
@@ -150,6 +150,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("rulesets", help="apply the suggested GitHub rulesets to a repository (run by an admin)")
     p.add_argument("repo", nargs="?", help="owner/name (default: the current repository)")
+    p.add_argument("--main-merge", action="store_true",
+                   help="also apply main-merge, so that the agent token cannot merge")
     p.set_defaults(func=cmd_rulesets)
 
     p = sub.add_parser("docs-lint", help="check this repository's documents and their translations")

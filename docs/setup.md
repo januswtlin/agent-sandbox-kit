@@ -136,7 +136,7 @@ This list is the most the App can do. For each run, the proxy asks a helper on y
 
 The token can push branches, open pull requests and comment on them, and comment on and label issues. Metadata: read comes with every token.
 
-There used to be a second, `read` token that could not push, and the default token could not open pull requests. Runs on GitHub showed the split protected little: the `read` token could open pull requests anyway, and what stops a merge to the default branch or a change to a tag is the rulesets (a merge through the API was refused by `main-merge`), not the token. An agent that opens pull requests needs pull requests write. So there is one token, and the rulesets of step 5.2 are what keep the default branch and the tags safe. Without them this token can merge a pull request through the API. It can also approve one, and its approval may count toward required approvals; see the [GitHub suggestions](suggestions/github.md).
+There used to be a second, `read` token that could not push, and the default token could not open pull requests. Runs on GitHub showed the split protected little: the `read` token could open pull requests anyway, and what stops a merge to the default branch or a change to a tag is the rulesets (a merge through the API was refused by `main-merge`), not the token. An agent that opens pull requests needs pull requests write. So there is one token, and the rulesets of step 5.2 are what keep the default branch and the tags safe. This token can merge a pull request through the API unless `main-merge` is applied. It can also approve one, and its approval may count toward required approvals; see the [GitHub suggestions](suggestions/github.md).
 
 ### 5.1 Put the App's id and key on the Mac
 
@@ -166,7 +166,7 @@ Then ask a repository admin to apply the suggested rulesets (see [GitHub suggest
 agentctl rulesets OWNER/REPO
 ```
 
-Expect `created ruleset 'main'`, `created ruleset 'main-merge'` and `created ruleset 'tags'` (or `updated` on a second run). It needs `gh` signed in as an admin of that repository. Private repositories need a paid GitHub plan for rulesets. This step is optional for setup but the checklist section D tests it, and without `main-merge` the agent token can merge a pull request through the API.
+Expect `created ruleset 'main'` and `created ruleset 'tags'` (or `updated` on a second run). Add `--main-merge` to apply `main-merge` as well, so that the agent token cannot merge; the [GitHub suggestions](suggestions/github.md) say when you want it. It needs `gh` signed in as an admin of that repository. Private repositories need a paid GitHub plan for rulesets. This step is optional for setup but the checklist section D tests it.
 
 ## 6. Run `agentctl setup`
 
@@ -283,9 +283,9 @@ For a long prompt, put it in a file on the Mac and use `--prompt-file FILE`. The
 
 **Without a token.** A run that needs nothing from GitHub can go without one: `--no-token`. It means no GitHub secret from the kit: the kit does not set its `github` secret for the sandbox and writes no token helper, so the sbx proxy has nothing of the kit's to swap in. The App's id and key are not needed for it. sbx adds secrets at its proxy, outside the sandbox, so a `github` secret set in sbx for every sandbox would still reach it. Before it creates the sandbox, the kit therefore reads `sbx secret ls` and refuses `--no-token` while it lists a `github` secret that names none of the kit's sandboxes (`ag-...`), or when it cannot list the secrets at all. The format of that listing is not verified yet, so the check fails closed. The line that names the sandbox, on the terminal and in the log, says `token=none` (`token=app` with the token). As a second layer, after the network probes the kit asks GitHub from a login shell in the sandbox (`sandbox/github-probe.sh`, through `sbx exec`): `https://api.github.com/user`, and `git-receive-pack` of the run's repository as git over https asks for it, each once with no Authorization header and once with each of `GH_TOKEN` and `GITHUB_TOKEN` that is set (sbx sets a `GH_TOKEN` placeholder with nothing behind it in every sandbox). It starts only if every answer is HTTP 401: a 2xx means a credential is behind the request, and any other answer confirms nothing, so both stop the run. The probe sees the environment of `sbx exec`; that the agent's own process (`sbx run`) gets the same is not verified yet (checklist A32). The agent can still read a public repository; it cannot push. `agentctl check` and `agentctl github-check` always use the token.
 
-**MCP servers.** `--mcp NAME`, given once per server, attaches an MCP server you registered on the Mac with `sbx mcp add`: the kit passes `--static-mcp NAME` to `sbx create`. Docker documents that flag for `sbx run`; that `sbx create` takes it is not verified yet. A name is a-z, 0-9 and `-`, at most 40 characters. An MCP server given with `--mcp` runs on the Mac, outside the sandbox, with your rights and with whatever credentials it holds itself, which `--no-token` does not touch: whatever its tools can do, the agent can do through them. Attach only a server whose every tool you would let the agent use.
+**MCP servers.** `--mcp NAME`, given once per server, attaches an MCP server you registered on the Mac with `sbx mcp add`: the kit passes `--static-mcp NAME` to `sbx create`, which takes it (seen with sbx v0.54.1). A name is a-z, 0-9 and `-`, at most 40 characters. An MCP server given with `--mcp` runs on the Mac, outside the sandbox, with your rights and with whatever credentials it holds itself, which `--no-token` does not touch: whatever its tools can do, the agent can do through them. Attach only a server whose every tool you would let the agent use.
 
-**Files handed back.** Whatever a run leaves in `/tmp/agentctl-output/` in the sandbox is copied to the Mac when the run ends, in any mode, before the sandbox is removed. It goes to `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/LABEL-HARNESS-STAMP.out/`, next to the run's log, and the run prints `output: <path>`. The copy is data, and nothing runs it. The sandbox sends the folder as a tar archive on the output of `sbx exec NAME -- tar -C /tmp/agentctl-output -cf - .`, and the kit unpacks it on the Mac itself, so `sbx` writes nothing on the Mac: only regular files and folders, never a path that is absolute or contains `..`, into a new folder only you can read (mode 700), every file mode 600. Anything else in the archive, a symbolic or hard link or a device for example, is skipped with a warning. The output may be at most 50 MB: the kit asks the sandbox's `du` first, and counts the bytes as they arrive, which is what holds; over the cap, nothing is kept. The copy may take at most 120 seconds (`AGENT_OUTPUT_TIMEOUT`), and a signal during it, or during the removal that follows, does not stop the removal. The removal itself may take at most 120 seconds (`AGENT_RM_TIMEOUT`); if it takes longer it is stopped, with a warning to run `agentctl clean`. A failed copy is a warning and does not change the run's exit status. When the folder does not exist in the sandbox, nothing is copied. The sandbox still holds its token while the copy runs: the kit knows no sbx command that takes a secret away from a running sandbox. That `sbx exec` passes binary output unchanged is not verified yet (checklist A33).
+**Files handed back.** Whatever a run leaves in `/tmp/agentctl-output/` in the sandbox is copied to the Mac when the run ends, in any mode, before the sandbox is removed. It goes to `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/LABEL-HARNESS-STAMP.out/`, next to the run's log, and the run prints `output: <path>`. The copy is data, and nothing runs it. The sandbox sends the folder as a tar archive on the output of `sbx exec NAME -- tar -C /tmp/agentctl-output -cf - .`, and the kit unpacks it on the Mac itself, so `sbx` writes nothing on the Mac: only regular files and folders, never a path that is absolute or contains `..`, into a new folder only you can read (mode 700), every file mode 600. Anything else in the archive, a symbolic or hard link or a device for example, is skipped with a warning. The output may be at most 50 MB: the kit asks the sandbox's `du` first, and counts the bytes as they arrive, which is what holds; over the cap, nothing is kept. The copy may take at most 120 seconds (`AGENT_OUTPUT_TIMEOUT`), and a signal during it, or during the removal that follows, does not stop the removal. The removal itself may take at most 120 seconds (`AGENT_RM_TIMEOUT`); if it takes longer it is stopped, with a warning to run `agentctl clean`. A failed copy is a warning and does not change the run's exit status. When the folder does not exist in the sandbox, nothing is copied. The sandbox still holds its token while the copy runs: the kit knows no sbx command that takes a secret away from a running sandbox.
 
 **JSON.** With `--prompt` or `--prompt-file`, `--json` prints exactly one line of JSON on stdout once the sandbox is removed. Everything else the command prints goes to stderr:
 
@@ -295,25 +295,7 @@ For a long prompt, put it in a file on the Mac and use `--prompt-file FILE`. The
 
 `token` is `false` with `--no-token`. `output` is the folder of the files handed back, or `null`. `status` is the run's exit status, which the command also exits with. The line is printed however the run ends: when its start fails, when it is stopped with a signal (the signal is passed on, and the sandbox is removed first), and when it is refused before a sandbox is named, a bad option or a missing App for example; then `sandbox` and what was not known yet are `null`. The run itself goes on in a child process whose stdout is the command's stderr, so nothing it starts keeps your stdout open. With `--json`, Ctrl-C ends the run with status 143, not 130, because the child is stopped with TERM.
 
-**Keeping an interactive run alive beyond one terminal.** Start it in tmux, which keeps it running when you close the terminal:
-
-```bash
-tmux new -d -s NAME 'cd ~/dev/REPO && agentctl run --agent --label NAME'
-```
-
-Attach to it, from any terminal on the Mac:
-
-```bash
-tmux attach -t NAME
-```
-
-End it:
-
-```bash
-tmux kill-session -t NAME
-```
-
-Ending the tmux session hangs up the run, and the kit's hangup handling removes the sandbox, as when a terminal window is closed. This is not verified with tmux yet: after `kill-session`, check with `sbx ls` that no `ag-...` sandbox of the run is left (checklist A35).
+**A long-lived interactive run.** Keep its terminal window open for as long as the run should live. Closing the window ends the run and removes its sandbox (checklist A20, A28).
 
 `agentctl run` refuses to start:
 
