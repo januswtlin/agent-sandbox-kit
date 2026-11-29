@@ -111,11 +111,10 @@ local_template() {  # local_template NAME:TAG: `sbx template ls` lists it; fails
   local listing name="${1%:*}" tag="${1##*:}"
   [ "$name" != "$1" ] || tag=latest
   listing="$(sbx template ls 2>/dev/null)" || return 1
-  # Not verified: the listing's columns. Accept NAME:TAG as one field, or NAME and TAG
-  # as the first two.
-  printf '%s\n' "$listing" | awk -v ref="$1" -v n="$name" -v t="$tag" \
-    '{ for (i = 1; i <= NF; i++) if ($i == ref || $i == n ":" t) f = 1; if ($1 == n && $2 == t) f = 1 }
-     END { exit f ? 0 : 1 }'
+  # Not verified: the listing's columns. After its header line, accept NAME:TAG as the
+  # first field, or NAME and TAG as the first two; nothing else on a line counts.
+  printf '%s\n' "$listing" | awk -v n="$name" -v t="$tag" \
+    'NR > 1 && ($1 == n ":" t || ($1 == n && $2 == t)) { f = 1 } END { exit f ? 0 : 1 }'
 }
 valid_name() { [ "${#1}" -le 63 ] || die "sandbox name too long (${#1} > 63 characters): $1"; }
 

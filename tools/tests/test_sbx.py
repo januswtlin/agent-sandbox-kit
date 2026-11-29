@@ -671,13 +671,24 @@ class RunOptionTests(unittest.TestCase):
                 self.assertNotIn("create", self.verbs(calls))
 
     def test_a_short_name_sbx_does_not_list_needs_a_digest(self):
-        for env in ({}, {"SBX_TEMPLATES": "other v1\nagent-node v2"}, {"SBX_FAIL": "template"}):
+        for env in ({}, {"SBX_TEMPLATES": "other v1\nagent-node v2"}, {"SBX_FAIL": "template"},
+                    {"SBX_TEMPLATES": "base agent-node:v1"}):
             with self.subTest(env=env):
                 self.log.unlink(missing_ok=True)
                 run, calls = self.agentctl("run", "--template", "agent-node:v1", "--prompt", "x", **env)
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn("sbx template ls", run.stderr)
                 self.assertNotIn("create", self.verbs(calls))
+        # Only NAME:TAG, or NAME and TAG, count: not a tag, a date or a name without its tag.
+        for ref, listing in (("agent-node", "agent-node v1"), ("v1", "agent-node v1"),
+                             ("2026-11-29", "agent-node:v1 2026-11-29"), ("template", "")):
+            with self.subTest(ref=ref, listing=listing):
+                self.log.unlink(missing_ok=True)
+                run, calls = self.agentctl("run", "--template", ref, "--prompt", "x", SBX_TEMPLATES=listing)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertNotIn("create", self.verbs(calls))
+        run, _ = self.agentctl("run", "--template", "agent-node", "--prompt", "x", SBX_TEMPLATES="agent-node latest")
+        self.assertEqual(run.returncode, 0, run.stderr)
         self.log.unlink(missing_ok=True)
         run, calls = self.agentctl("run", "--template", "node:22", "--prompt", "x")
         self.assertIn("pinned by digest", run.stderr)
