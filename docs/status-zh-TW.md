@@ -27,8 +27,9 @@
 | 結束一次執行 | 關閉互動式 `agentctl run` 的終端機視窗，會移除它的 sandbox（A20、A28）。 |
 | sbx 的 git 鏡像 | sbx 移除 sandbox 時，會移除它為該 sandbox 在主機 repo 加上的 git remote（`sandbox-NAME`），但會保留該 sandbox 各 branch 的 `refs/sandboxes/NAME/...` 鏡像。現在由 kit 自己移除它們：執行在移除自己的 sandbox 之後，會移除那個 sandbox 的 ref；`agentctl clean` 則移除 sbx 已不再列出的 sandbox 的 ref。 |
 | 啟動時間 | 大約 10.7 秒 sandbox 就緒，其中 `sbx create` 占 6.4 到 7.5 秒。`AGENT_TIMING=1` 會印出每一步。 |
+| 由 Mac 上的工具啟動的執行 | Mac 上的一個工具（agent-conductor 的 dispatcher）以 `--prompt-file`、`--json` 與 `--mcp` 先後執行了 Claude Code 與 Codex 的 worker：`sbx create` 接受了 `--static-mcp`，兩種 harness 都從 sandbox 內呼叫了 host MCP server 的工具。一個 reviewer 以 `--no-token` 執行：檢查通過，執行繼續進行。執行留在 `/tmp/agentctl-output/` 的檔案送到了 Mac，其中包括 reviewer 的 `verdict.json`；一個二進位檔案逐 byte 相同地送達（比對過 sha256）。 |
 
-到目前為止跑過的 checklist 項目：A20、A28；A27（開啟 `claude.remoteControl` 時）、A29、A30、A31（github.com:22 有回應；example.com 解析不到，所以沒有測到）；C23（沒有睡眠）；D8；以及先前的：A10 中關於 token 的那一半（透過 `agentctl check` 所做的比對；搜尋 private key 的部分還沒做）；以及由 `agentctl github-check` 跑的 C3、C5、C8（以更改設定的方式）、C9、C10、C11，和 D1、D3 到 D7。C21 的表現如已知缺口所述：agent token 可以 force-push 自己的 branch。D2 沒有測到 ruleset：GitHub 本身就拒絕刪除預設 branch。
+到目前為止跑過的 checklist 項目：A20、A28；A27（開啟 `claude.remoteControl` 時）、A29、A30、A31（github.com:22 有回應；example.com 解析不到，所以沒有測到）；A33（二進位內容；link 的處理沒有試）、A34；C23（沒有睡眠）；D8；以及先前的：A10 中關於 token 的那一半（透過 `agentctl check` 所做的比對；搜尋 private key 的部分還沒做）；以及由 `agentctl github-check` 跑的 C3、C5、C8（以更改設定的方式）、C9、C10、C11，和 D1、D3 到 D7。C21 的表現如已知缺口所述：agent token 可以 force-push 自己的 branch。D2 沒有測到 ruleset：GitHub 本身就拒絕刪除預設 branch。
 
 ## 2. 尚未驗證
 
@@ -46,14 +47,11 @@ Harness：
 - `sandbox/codex-config.example.toml` 中的設定。
 - Ollama：sandbox 該用的位址是否為 `localhost:11434`（也可能是 `host.docker.internal:11434`），以及每個 sandbox 專用的規則是否只開那個 port。
 
-`agentctl run` 的選項，在上述執行之後才加入，還沒在 Mac 上看過：
+`agentctl run --no-token` 已看過可以運作（第 1 節），但有些部分還沒看過：
 
-- `--prompt-file FILE`。
-- `--no-token`：在 sandbox 內呼叫 GitHub 的檢查，包括 API（`/user`）和走 https 的 git（這次執行的 repo 的 `git-receive-pack`），對不帶 token 的 request，以及對 `GH_TOKEN` 和 `GITHUB_TOKEN` 中每個有值的變數，只接受 HTTP 401。git 在沒有 credential 時回應 401（public repo 也一樣），是目前所知 GitHub 的行為，還沒有從 sandbox 裡看過。App 的 installation token 對 `/user` 預期會得到 403「Resource not accessible by integration」（憑記憶，未驗證）；這種回應檢查一樣會拒絕，因為它拒絕 401 以外的所有回應。檢查是在 `sbx exec` 的 shell 中執行；sbx 對 agent 自己的行程（`sbx run`）是否用不同方式設定 placeholder，還沒驗證（A32）。以及 `sbx secret ls` 的格式；kit 讀取它，以便在有 `github` secret 對所有 sandbox 生效時拒絕 `--no-token`（A32）。
-- `--mcp NAME`：`sbx create` 是否接受 `--static-mcp NAME`，如同 Docker 對 `sbx run` 的記載。gateway 本身已看過可以搭配 `--static-mcp` 運作（第 1 節）。
-- 從 `/tmp/agentctl-output/` 交回的檔案：`sbx exec` 是否原封不動地傳遞 `tar` 的二進位輸出（A33）。archive 由 kit 自己解開。sbx 能否從執行中的 sandbox 收回 secret，讓複製在沒有 token 的情況下進行，目前不知道；kit 沒有嘗試。
-- `--json`。
-- 在 tmux 裡讓互動式執行持續存活，以及 `tmux kill-session` 是否透過 kit 的 hangup 處理移除它的 sandbox（A35）。
+- git 走 https 在沒有 credential 時回應 401（public repo 也一樣）：這是目前所知 GitHub 的行為，還沒有從 sandbox 裡看過。App 的 installation token 對 `/user` 預期會得到 403「Resource not accessible by integration」（憑記憶，未驗證）；這種回應檢查一樣會拒絕，因為它拒絕 401 以外的所有回應。
+- 檢查是在 `sbx exec` 的 shell 中執行；sbx 對 agent 自己的行程（`sbx run`）是否用不同方式設定 placeholder，還沒驗證（A32）。`sbx secret ls` 的格式也還沒驗證；kit 讀取它，以便在有 `github` secret 對所有 sandbox 生效時拒絕 `--no-token`（A32）。
+- sbx 能否從執行中的 sandbox 收回 secret，讓交回檔案的複製在沒有 token 的情況下進行，目前不知道；kit 沒有嘗試。
 
 Mac：
 
@@ -65,7 +63,7 @@ Mac：
 - 網路探測無法分辨 origin 自己的 403 或 5xx 與 proxy 的拒絕。因自身原因回應 403 的主機看起來像被封鎖。
 - GitHub 權限以 repo 為單位，不是以路徑為單位。能 push 的 token 可以 push 它被允許的任何 branch 中的任何檔案。
 - agent token 只有一種 profile：每次執行都是 contents、pull requests 與 issues write（2026 年 11 月決定）。它取代了不能開啟 pull request 的 push token，以及不能 push 的 `read` token。在 GitHub 上實際執行的結果顯示，這樣的區分保護不了多少：`read` token 照樣開了 pull request，而擋住 merge 與 tag 更動的是 ruleset（`main-merge` 回應 HTTP 405），不是 token。會開啟 pull request 的 agent 需要 pull requests write。
-- 因此這個 token 可以開啟 pull request、在上面留言、approve、關閉與編輯 pull request，以及 dismiss review，而且除非套用 `main-merge` ruleset 或同等的設定，否則可以透過 API merge pull request。套用之後，GitHub 拒絕了這樣的 merge（第 1 節）。即使要求了 code owner 的 review，它的核准仍可能被計入所需的核准數；請把它當成毫無價值（[suggestions/github-zh-TW.md](suggestions/github-zh-TW.md)）。
+- 因此這個 token 可以開啟 pull request、在上面留言、approve、關閉與編輯 pull request，以及 dismiss review，而且除非套用 `main-merge` ruleset 或同等的設定，否則可以透過 API merge pull request。套用之後，GitHub 拒絕了這樣的 merge（第 1 節）。`main-merge` 是選用的（`agentctl rulesets --main-merge`）：沒有它時，merge 仍可透過 `main` 保持可以 revert；只要預設 branch 不是正式環境、且其程式碼不在 sandbox 之外的 Mac 上執行，這樣就夠了（[suggestions/github-zh-TW.md](suggestions/github-zh-TW.md)）。即使要求了 code owner 的 review，它的核准仍可能被計入所需的核准數；請把它當成毫無價值。
 - 雲端 agent session 在這些控制之外（[guideline](guideline-zh-TW.md) 第 8 節）。
 - allowlist 不是網路的全部：sbx 自己的 Claude Code 與 Codex kit 會在它們的每個 sandbox 放行更多主機。在 `sbx policy log` 看到的有：platform.claude.com、claude.com、downloads.claude.ai、mcp-proxy.anthropic.com、sbx 的 MCP gateway，以及 sandbox 啟動時以明文 HTTP（port 80）連線的 deb.debian.org 與 dhi.io。Claude Code 的遙測主機（http-intake.logs.us5.datadoghq.com）被拒絕。`sbx policy log` 會列出每個 sandbox 連到了哪裡。
 - 不帶 port 的主機規則會開放該主機的所有 TCP port：從 sandbox 內連 github.com:22 收到了 SSH banner（A31）。
@@ -84,5 +82,5 @@ Mac：
 
 - 把 allowlist 規則收窄到 port 443。需要再執行一次 `AGENT_RESET_POLICY=1 agentctl setup`。
 - token helper 的錯誤訊息要清楚：404 時說「the App is not installed on OWNER/REPO」，401 時說「the App id or key is wrong」，而不是印出 traceback。`agentctl run` 在建立 sandbox 之前先在 host 上要一個 token，並對 `sbx secret set` 加上 `--show-error`。
-- 給建在 kit 之上的工具：把建立並準備 sandbox 獨立成一個步驟，與在裡面執行分開，讓下一個 sandbox 可以提前準備好。已完成、尚未驗證（第 2 節）：完全不帶 GitHub token 的執行（`--no-token`）、執行結束時把檔案交回 host（`/tmp/agentctl-output/`），以及長時間存活、明確結束的執行（tmux，[setup](setup-zh-TW.md) 第 9 節）。
+- 給建在 kit 之上的工具：把建立並準備 sandbox 獨立成一個步驟，與在裡面執行分開，讓下一個 sandbox 可以提前準備好。已完成並已看過（第 1 節）：完全不帶 GitHub token 的執行（`--no-token`）、執行結束時把檔案交回 host（`/tmp/agentctl-output/`），以及把 host 的 MCP server 接到執行上（`--mcp`）。
 - 延後：每個 GitHub 帳號各用一個 App，依 repo 的 owner 選擇（`~/.config/agent-app/OWNER/`）。目前一個安裝在多個帳號上的 public App 已經夠用。

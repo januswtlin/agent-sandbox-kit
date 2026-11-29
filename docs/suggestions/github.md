@@ -36,15 +36,17 @@ When you install the App, choose "Only select repositories" and pick the reposit
 
 ## The three rulesets
 
-`agentctl rulesets [OWNER/REPO]` creates or updates these on one repository from `github/rulesets/*.json`. A repository admin (a person, not an agent) runs it. It needs the `gh` CLI logged in as that admin. Private repositories need a paid GitHub plan (Team or above) for rulesets.
+`agentctl rulesets [OWNER/REPO]` creates or updates `main` and `tags` on one repository from `github/rulesets/*.json`, and `main-merge` too with `--main-merge`. A repository admin (a person, not an agent) runs it. It needs the `gh` CLI logged in as that admin. Private repositories need a paid GitHub plan (Team or above) for rulesets.
 
 | Ruleset | Applies to | What it does |
 |---|---|---|
 | `main` | The default branch | Changes only through a pull request; no deletion; no force-push. Nobody bypasses it, admins included. Required approvals are set to 0 so that you can merge your own pull requests; raise the number if your team reviews. |
-| `main-merge` | The default branch | Only repository admins may update it. The agent token cannot merge a pull request through the API, because a merge is an update of the branch. |
+| `main-merge` (optional) | The default branch | Only repository admins may update it. The agent token cannot merge a pull request through the API, because a merge is an update of the branch. |
 | `tags` | All tags | Only admins may create, move or delete a tag. It also stops a tag named like a branch (for example `origin/main`) from passing for that branch. |
 
-Consequence of `main-merge`: only admins can merge, whoever opens the pull request. On a team where non-admins merge, change that ruleset's bypass list before applying it, and accept that a token with the same role can then merge.
+Whether to apply `main-merge` depends on what the default branch is. Without it the agent token can merge, and `main` still keeps every merge in the history, so a wrong merge is reverted. That is enough while the default branch is not production: nothing deploys to production on a push to it (production secrets in environments that need a person's approval), and its code is not run on the Mac outside a sandbox. Apply `main-merge` when either is not true, or when you want every merge to be a person's.
+
+Consequence of `main-merge`: only admins can merge, whoever opens the pull request. On a team where non-admins merge, change that ruleset's bypass list before applying it, and accept that a token with the same role can then merge. An existing `main-merge` is left as it is by `agentctl rulesets`; to stop using it, disable or delete it in the repository's settings (Rules, Rulesets).
 
 Approvals: with pull requests write, an agent can approve a pull request, and its approval may count toward the required number. Requiring review from code owners does not change that: it only adds that one of the approvals must come from a code owner. With two required approvals and code-owner review, the agent's approval and one code owner's are enough. So count the agent's approval as worth nothing: if you want N people to approve, require N + 1 approvals; or require code-owner review with only people in `CODEOWNERS`, which ensures one person, and set the count with the agent's approval in mind. Pull requests write also lets the agent close or reopen any pull request, edit its title and body, and dismiss reviews (GitHub's API asks pull requests write for dismissing a review).
 

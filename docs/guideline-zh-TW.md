@@ -74,7 +74,7 @@
 
 以前有兩種 profile：預設的那種可以 push 但不能開啟 pull request，`read` 那種可以 review 但不能 push。在 GitHub 上實際執行的結果顯示，這樣的區分保護不了多少：`read` token 照樣能開啟 pull request，而擋住 merge 進預設 branch、擋住更動 tag 的是 ruleset（透過 API 的 merge 被 `main-merge` 拒絕），不是 token。會開啟 pull request 的 agent 需要 pull requests write，所以這唯一的 profile 持有它。
 
-所以重擔落在 ruleset 上。持有 contents write 與 pull requests write，依 GitHub 的規則，這個 token 可以透過 API merge pull request；`main-merge` ruleset（[suggestions/github-zh-TW.md](suggestions/github-zh-TW.md)）會拒絕這次 merge。沒有 ruleset 的話，請把「不能 merge」視為不成立。pull requests write 也讓 agent 可以 approve pull request、關閉或重新開啟任何 pull request、編輯它的標題與內文，以及 dismiss review。請把 agent 的核准當成毫無價值。要求 code owner 的 review 並不會把它排除在核准數之外：它只是額外要求其中一個核准必須來自 code owner，所以在要求兩個核准時，agent 的核准加上一位 code owner 的核准就足夠了。[suggestions/github-zh-TW.md](suggestions/github-zh-TW.md) 說明如何設定核准數。
+所以重擔落在 ruleset 上。持有 contents write 與 pull requests write，依 GitHub 的規則，這個 token 可以透過 API merge pull request。`main` ruleset 會把每一次 merge 留在歷史裡，所以錯誤的 merge 可以 revert；選用的 `main-merge` ruleset（[suggestions/github-zh-TW.md](suggestions/github-zh-TW.md)）則直接拒絕 merge，適用於預設 branch 就是正式環境，或其程式碼會在 Mac 上執行的情況。pull requests write 也讓 agent 可以 approve pull request、關閉或重新開啟任何 pull request、編輯它的標題與內文，以及 dismiss review。請把 agent 的核准當成毫無價值。要求 code owner 的 review 並不會把它排除在核准數之外：它只是額外要求其中一個核准必須來自 code owner，所以在要求兩個核准時，agent 的核准加上一位 code owner 的核准就足夠了。[suggestions/github-zh-TW.md](suggestions/github-zh-TW.md) 說明如何設定核准數。
 
 ## 6. Mac 衛生
 
@@ -102,7 +102,7 @@
 | 6 | agent 竊取長期有效的認證資訊 | VM 內沒有；金鑰留在 host；關閉 SSH agent 轉送 | 你放進 repo 的認證資訊 |
 | 7 | agent 濫用它的 GitHub token | 一個 repo、一小時、一組固定的權限；App 沒有 Workflows、Administration 或 Secrets | 單一 repo 內被允許的任何事，例如 push 一個不良的 branch |
 | 8 | agent push 到預設 branch 或改寫它 | `main` ruleset | 若已套用則沒有。沒有它的話，什麼都擋不住 |
-| 9 | agent 自己 merge pull request | `main-merge` ruleset | 除非套用 `main-merge`，否則 agent token 可以透過 API merge。不論是否要求 code owner 的 review，它的核准都可能被計入所需的核准數 |
+| 9 | agent 自己 merge pull request | `main` ruleset 讓它可以 revert；選用的 `main-merge` 拒絕它 | 沒有 `main-merge` 時 agent token 可以 merge；只有在推送到預設 branch 不會觸發正式環境部署、且其程式碼不在 sandbox 之外的 Mac 上執行時，這才無害。不論是否要求 code owner 的 review，它的核准都可能被計入所需的核准數 |
 | 10 | agent 刪除 branch 或移動 tag | 針對 tag 的 `tags` ruleset | 建議的 ruleset 只涵蓋預設 branch 和 tag：agent 可以對任何其他 branch 做 force-push 或刪除，包括別人的 pull request branch |
 | 11 | agent 更改守護它的東西（workflow、設定、指示檔） | App 沒有 Workflows 或 Administration 權限 | 指示檔可以在人核准的 pull request 中被更改。Claude Code 的 deny rule 不算控制 |
 | 12 | agent 讀到的文字（issue、網頁、相依套件）告訴它該做什麼 | 上述的能力限制；[suggestions/agents-md-zh-TW.md](suggestions/agents-md-zh-TW.md) 中的規則 | 沒有任何控制能偵測被注入的指示。這些限制只能限定它能做什麼 |

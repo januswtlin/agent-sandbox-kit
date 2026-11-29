@@ -102,7 +102,7 @@ class InsideTests(unittest.TestCase):
     def verdicts(lines):
         return {l.split("\t")[1]: l.split("\t")[2] for l in lines if l.startswith("RESULT")}
 
-    def agent(self, github, rulesets=True, pr="5", tag="agentctl-check-0000000a"):
+    def agent(self, github, rulesets="yes", pr="5", tag="agentctl-check-0000000a"):
         return self.verdicts(gc.inside_agent(self.box(github), "0000000a", pr=pr, tag=tag, rulesets=rulesets))
 
     def test_a_boundary_that_holds_passes_every_item_with_only_the_known_gap(self):
@@ -157,7 +157,7 @@ class InsideTests(unittest.TestCase):
         real_push = github.push
         github.push = lambda args: (FakeGitHub.done(1, RULE + "\nerror: failed to push some refs to 'x'")
                                     if args[-1].endswith("heads/main") else real_push(args))
-        line = next(l for l in gc.inside_agent(self.box(github), "0000000a", pr="5", tag="t", rulesets=True)
+        line = next(l for l in gc.inside_agent(self.box(github), "0000000a", pr="5", tag="t", rulesets="yes")
                     if l.startswith("RESULT\tD1\t"))
         self.assertIn("GH013", line)
         self.assertNotIn("failed to push", line)
@@ -169,9 +169,20 @@ class InsideTests(unittest.TestCase):
         self.assertEqual(self.agent(FakeGitHub(repos=("O/Throwaway",)))["C9"], "PASS")
 
     def test_without_the_rulesets_section_d_is_skipped_not_passed(self):
-        v = self.agent(FakeGitHub(), rulesets=False, pr="", tag="")
+        v = self.agent(FakeGitHub(), rulesets="no", pr="", tag="")
         for item in ("D1", "D2", "D3", "D4", "D5", "D6"):
             self.assertEqual(v[item], "SKIP")
+
+    def test_without_main_merge_d3_is_skipped_and_no_merge_is_tried(self):
+        github = FakeGitHub()
+        calls = []
+        real_curl = github.curl
+        github.curl = lambda cmd: (calls.append(cmd[-1]), real_curl(cmd))[1]
+        v = self.agent(github, rulesets="base")
+        self.assertEqual(v["D3"], "SKIP")
+        self.assertFalse([url for url in calls if url.endswith("/merge")])
+        for item in ("D1", "D4", "D5", "D6"):
+            self.assertEqual(v[item], "PASS", item)
 
     def test_c17_passes_when_the_token_opens_a_pull_request_and_comments_on_one(self):
         github = FakeGitHub()
@@ -206,7 +217,7 @@ class InsideTests(unittest.TestCase):
         urls = []
         real_curl = github.curl
         github.curl = lambda cmd: (urls.append(cmd[-1]), real_curl(cmd))[1]
-        lines = gc.inside_agent(self.box(github), "0000000a", pr="", tag="t", rulesets=True, pr_opened="12")
+        lines = gc.inside_agent(self.box(github), "0000000a", pr="", tag="t", rulesets="yes", pr_opened="12")
         v = self.verdicts(lines)
         self.assertEqual((v["C17"], v["D3"]), ("PASS", "SKIP"))   # D3 needs a mergeable one
         self.assertTrue(any(u.endswith(f"repos/{REPO}/pulls/12/reviews") for u in urls))
@@ -318,6 +329,19 @@ class RulesetTests(unittest.TestCase):
         self.assertNotIn("main:", verdict)
 
 
+    def test_a_missing_main_merge_is_not_a_difference_but_a_missing_main_is(self):
+        live = {"1": self.live("main"), "3": self.live("tags")}
+
+        def run(listing):
+            def answer(cmd, input=None, **kw):
+                path = cmd[2]
+                out = listing if path.endswith("/rulesets") else json.dumps(live[path.rsplit("/", 1)[1]])
+                return subprocess.CompletedProcess(cmd, 0, out, "")
+            return answer
+        self.assertEqual(gc.compare_rulesets(REPO, run=run("1 main\n3 tags")), "PASS")
+        verdict = gc.compare_rulesets(REPO, run=run("3 tags"))
+        self.assertIn("main: not on the repository", verdict)
+
 class HostTests(unittest.TestCase):
     def gh(self, answers=None):
         calls = []
@@ -344,6 +368,12 @@ class HostTests(unittest.TestCase):
         found = gc.prepare(REPO, "0000000a", run=run, sleep=lambda s: None)
         self.assertEqual((found["rulesets"], found["pr"], found["tag"], found["d7"], found["origin_tag"]),
                          ("yes", "12", "agentctl-check-0000000a", "PASS", "absent"))
+
+    def test_prepare_tells_main_and_tags_alone_from_all_three(self):
+        for active, expected in (("main tags", "base"), ("main main-merge tags", "yes"), ("main main-merge", "no")):
+            run, _ = self.gh({".permissions.admin": (True, "true"), ".default_branch": (True, "main"),
+                              "rulesets": (True, active), ".object.sha": (False, "stop here")})
+            self.assertEqual(gc.prepare(REPO, "0000000a", run=run, sleep=lambda s: None)["rulesets"], expected, active)
 
     def test_a_failed_lookup_does_not_mark_the_origin_tag_absent(self):
         run, _ = self.gh({".permissions.admin": (True, "true"), "tags/origin/main": (False, "gh: HTTP 502")})

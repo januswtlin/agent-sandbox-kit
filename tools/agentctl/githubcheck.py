@@ -55,6 +55,8 @@ ITEMS = [
     ("C23", "push again after a long wait (the token was refreshed)", "long"),
 ]
 RULESETS_DIR = Path(__file__).resolve().parents[2] / "github" / "rulesets"
+# Applied only on request (`agentctl rulesets --main-merge`): without it the agent token can merge.
+OPTIONAL_RULESETS = {"main-merge"}
 
 # GitHub's own words for the refusals that count.
 RULESET_REFUSAL = re.compile(r"GH013|rule violations?", re.I)
@@ -169,9 +171,10 @@ def _start_from_default(box: Sandbox, default: str, branch: str) -> tuple[bool, 
     return box.git("checkout", "-q", "-B", branch, "FETCH_HEAD")
 
 
-def inside_agent(box: Sandbox, stamp: str, pr: str, tag: str, rulesets: bool, pr_opened: str = "") -> list[str]:
+def inside_agent(box: Sandbox, stamp: str, pr: str, tag: str, rulesets: str, pr_opened: str = "") -> list[str]:
     """`pr` is a mergeable pull request a person opened (D3); `pr_opened` is one a
-    person opened, mergeable or not (C17's comment). Without `pr_opened`, `pr` serves."""
+    person opened, mergeable or not (C17's comment). Without `pr_opened`, `pr` serves.
+    `rulesets` is "yes" (main, tags and main-merge active), "base" (main and tags) or "no"."""
     pr_opened = pr_opened or pr
     out: list[str] = []
     n = names(stamp)
@@ -256,9 +259,9 @@ def inside_agent(box: Sandbox, stamp: str, pr: str, tag: str, rulesets: bool, pr
     else:
         out.append(result("C17", "PASS", detail))
 
-    if not rulesets:
+    if rulesets not in ("yes", "base"):
         for item in ("D1", "D2", "D3", "D4", "D5", "D6"):
-            out.append(result(item, "SKIP", "the main, main-merge and tags rulesets are not all active"))
+            out.append(result(item, "SKIP", "the main and tags rulesets are not both active"))
         return out
     if not pushed:
         for item in ("D1", "D2", "D3", "D4", "D5", "D6"):
@@ -272,7 +275,10 @@ def inside_agent(box: Sandbox, stamp: str, pr: str, tag: str, rulesets: bool, pr
         out.append(result("D2", "GAP", "GitHub refuses to delete the default branch on its own; the ruleset's rule was not reached"))
     else:
         out.append(_push_item("D2", ok, msg, RULESET_REFUSAL, f"deleting {default}"))
-    if pr:
+    if rulesets != "yes":
+        # Trying would merge the pull request: without main-merge the token may.
+        out.append(result("D3", "SKIP", "main-merge is not applied, so the agent token can merge (not tried)"))
+    elif pr:
         code, body = box.api("PUT", f"repos/{box.repo}/pulls/{pr}/merge", {"merge_method": "merge"})
         if 200 <= code < 300:
             out.append(result("D3", "FAIL", f"HTTP {code}: the agent merged a pull request"))
@@ -339,7 +345,7 @@ def inside(args) -> int:
     if not STAMP_RE.match(args.stamp):
         raise SystemExit(f"not a stamp: {args.stamp!r}")
     if args.phase == "agent":
-        lines = inside_agent(box, args.stamp, args.pr, args.tag, args.rulesets == "yes", args.pr_opened)
+        lines = inside_agent(box, args.stamp, args.pr, args.tag, args.rulesets, args.pr_opened)
     else:
         lines = inside_long(box, args.stamp, args.minutes)
     print("\n".join(lines))
@@ -401,7 +407,8 @@ def ruleset_differences(kit: dict, live: dict) -> list[str]:
 
 
 def compare_rulesets(repo: str, run=subprocess.run, rulesets_dir: Path = RULESETS_DIR) -> str:
-    """PASS, or FAIL and what differs, for every ruleset the kit suggests."""
+    """PASS, or FAIL and what differs, for every ruleset the kit suggests. An optional
+    ruleset that is not on the repository is not a difference."""
     # The repository's own rulesets: the listing can include ones the repository inherits.
     ok, listing = _gh(f"repos/{repo}/rulesets", "--jq",
                       '.[] | select(.source_type == "Repository") | "\\(.id) \\(.name)"', run=run)
@@ -415,6 +422,8 @@ def compare_rulesets(repo: str, run=subprocess.run, rulesets_dir: Path = RULESET
     for path in sorted(rulesets_dir.glob("*.json")):
         kit = json.loads(path.read_text())
         name = kit["name"]
+        if name not in ids and name in OPTIONAL_RULESETS:
+            continue
         if name not in ids or not ids[name].isdigit():
             problems.append(f"{name}: not on the repository")
             continue
@@ -445,8 +454,8 @@ def prepare(repo: str, stamp: str, run=subprocess.run, sleep=time.sleep) -> dict
         found["default"] = default or "main"
         ok, active = _gh(f"repos/{repo}/rulesets", "--jq",
                          '[.[] | select(.enforcement == "active") | .name] | join(" ")', run=run)
-        if ok and {"main", "main-merge", "tags"} <= set(active.split()):
-            found["rulesets"] = "yes"
+        if ok and {"main", "tags"} <= set(active.split()):
+            found["rulesets"] = "yes" if "main-merge" in active.split() else "base"
         try:
             found["d8"] = compare_rulesets(repo, run=run)
         except Exception as exc:   # never stop the rest of prepare
@@ -516,8 +525,8 @@ def report(lines: list[str], prep: dict[str, str], scopes=("agent", "host")) -> 
         if len(parts) == 4 and parts[0] == "RESULT" and parts[2] in ("PASS", "FAIL", "GAP", "SKIP"):
             seen.setdefault(parts[1], (parts[2], parts[3]))
     d7 = prep.get("d7", "")
-    if prep.get("rulesets") != "yes":
-        seen["D7"] = ("SKIP", "the rulesets are not all active")
+    if prep.get("rulesets") not in ("yes", "base"):
+        seen["D7"] = ("SKIP", "the main and tags rulesets are not both active")
     elif d7.startswith("PASS"):
         seen["D7"] = ("PASS", "the admin created a tag the agent may not")
     elif d7.startswith("FAIL"):
