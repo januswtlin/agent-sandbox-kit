@@ -56,6 +56,7 @@ Template（`--template`，檢查清單 A35）：2026 年 11 月在 Mac 上以 Do
 - sbx 沒有的本機 template（`no-such-template:v1`，以及載入之前的 `agent-node:v2`）在 `sbx create` 失敗，訊息是「not cached locally and pull_policy=never」；沒有拉取任何東西。`docker.io/library/agent-node:v2`（有 `/`、沒有 digest）在建立 sandbox 之前就被拒絕。
 - 在 clone 模式下，sbx 的啟動報告也寫著 `Workspace: <repository> (rw)`；下一行寫著 `source <repository> → /run/sandbox/source (ro)`，而 `doctor --inside` 確認 host 的 repository 是唯讀的。
 - 從公開的基礎 image 建出的 image 中有 `~/.claude.json`（478 bytes，來自 image 本身），沒有 `~/.claude/.credentials.json`。改從 sandbox 存下的基礎 image，則帶有 sbx 建立 sandbox 時寫入的東西：`~/.claude/.credentials.json`（26 個字元的佔位 access token 與 refresh token）、含有 `machineID` 與 gateway 的 `Bearer proxy-managed` 佔位值的 `~/.claude.json`，以及 sbx 的 `CLAUDE.md` 與 `settings.json`。
+- 不給路徑的 `sbx create --name agent-base claude` 回報 `Workspace: none · no workspace bind mount`。
 - PATH 上的 `docker` 不是 Docker Desktop 附的那一份時，`docker pull` 失敗：找不到 `docker-credential-desktop`。
 
 尚未執行：

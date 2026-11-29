@@ -56,6 +56,7 @@ Templates (`--template`, checklist A35), what was seen on the Mac in November 20
 - A local template sbx does not have (`no-such-template:v1`, and `agent-node:v2` before it was loaded) failed at `sbx create` with "not cached locally and pull_policy=never"; nothing was pulled. `docker.io/library/agent-node:v2` (a `/`, no digest) was refused before a sandbox was created.
 - sbx's start report says `Workspace: <repository> (rw)` in clone mode too; the next line says `source <repository> → /run/sandbox/source (ro)`, and `doctor --inside` confirmed the host repository is read-only.
 - The image built from the published base holds `~/.claude.json` (478 bytes, from the image itself) and no `~/.claude/.credentials.json`. A base saved from a sandbox instead held what sbx writes at creation: `~/.claude/.credentials.json` (a 26-character placeholder access and refresh token), `~/.claude.json` with a `machineID` and the gateway's `Bearer proxy-managed` placeholder, and sbx's `CLAUDE.md` and `settings.json`.
+- `sbx create --name agent-base claude`, with no path, reported `Workspace: none · no workspace bind mount`.
 - When the `docker` on PATH was not Docker Desktop's, `docker pull` failed: `docker-credential-desktop` not found.
 
 Not yet run:
