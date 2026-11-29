@@ -50,7 +50,8 @@ Harness：
 Template（`--template`，檢查清單 A35），尚未在 Mac 上執行過；kit 的測試用的是 sbx 的替身：
 
 - `sbx create --clone` 是否接受 `--template`（sbx 的參考文件為 `sbx create` 列出了 `-t, --template`），以及是否接受 `IMAGE@sha256:...` 參照。
-- 不含 host 的參照是否找得到 sbx 自己 store 裡的 template（`sbx template load`），而且不會改去 registry 查找。
+- `sbx template ls` 的格式：kit 讀取它，以便用 tag 接受本機的 template（它接受 `NAME:TAG` 作為一個欄位，或 `NAME` 與 `TAG` 作為前兩個欄位）；以及 sbx 這時是否使用那個本機 template，而不是從 Docker Hub 拉取同名的 image。
+- sbx 是否如其文件所說，自己從 registry 拉取 template，不使用 Docker Desktop 的 image store。
 - 在照 setup.md 所述建置的 template 所建立的 sandbox 中，`doctor --inside` 的每項檢查是否都通過。
 
 `agentctl run --no-token` 已看過可以運作（第 1 節），但有些部分還沒看過：

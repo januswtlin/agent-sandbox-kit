@@ -270,7 +270,7 @@ Options, all optional and in any order after the harness:
 | `--no-token` | No GitHub credential in the sandbox at all; the kit checks that GitHub refuses whatever token the sandbox holds |
 | `--mcp NAME` | Attach the host MCP server NAME, registered with `sbx mcp add`. May be given more than once |
 | `--json` | Only with `--prompt` or `--prompt-file`: one JSON line on stdout at the end, everything else on stderr |
-| `--template IMAGE` | Start the sandbox from IMAGE instead of the harness's default image (`sbx create --template`); see **Templates** below. An image from a registry must be pinned by digest |
+| `--template IMAGE` | Start the sandbox from IMAGE instead of the harness's default image (`sbx create --template`); see **Templates** below. Pinned by digest, or a local template `sbx template ls` lists |
 
 An unattended run:
 
@@ -292,14 +292,14 @@ What an image holds runs in every sandbox made from it, next to the agent token,
 
 - Build it from a Dockerfile you have read, `FROM` the image sbx uses for that harness by default, so that the harness and the user account sbx expects are in it. Use the same variant as the default (with or without `-docker`). Do not save a sandbox an agent has worked in as a template (`sbx template save`): whatever the run left behind would carry over into every later run, which a fresh sandbox per run exists to prevent.
 - Put no credential in it, not even for the build: whatever the build had, every sandbox has.
-- An image from a registry (a reference that starts with a host, such as `docker.io/OWNER/NAME`) must be given by digest, `IMAGE@sha256:...`: whoever can push to that repository can move a tag to other content. The kit refuses a tag. sbx pulls templates from a registry itself; it does not use the image store of Docker Desktop. A reference with no host names a template in sbx's own store on this Mac, which only you can put there (`sbx template load FILE.tar`), and may be given by tag.
+- Give it by digest, `IMAGE@sha256:...`: whoever can push to an image's repository can move a tag to other content. That holds for a name with no host too, which Docker reads as Docker Hub's (`node:22` is `docker.io/library/node:22`, `OWNER/NAME` is `docker.io/OWNER/NAME`). The kit refuses a tag, with one exception: a name with no `/` that `sbx template ls` lists, a template in sbx's own store on this Mac, which only you can put there (`sbx template load FILE.tar`). The kit reads that listing before `sbx create` and refuses when it cannot read it or the name is not in it. Not verified (status.md): the listing's format, that sbx then takes the local template rather than pulling one of the same name, and, as the sbx documentation says, that sbx pulls templates from a registry itself and does not use Docker Desktop's image store.
 - Choose the template on the Mac, in the command or the tool that runs `agentctl run`, never from a file in the repository: nothing in the repository may widen what a sandbox has.
 - Before you use a new template for agents, run `agentctl check HARNESS --template IMAGE` (checklist A35): the boundary checks, from inside a sandbox made from it.
 
 An example for a project with Node, which keeps npm's cache in the image so that `npm ci --offline` needs no registry while the lockfile has not changed:
 
 ```dockerfile
-FROM docker/sandbox-templates:claude-code
+FROM docker/sandbox-templates:claude-code@sha256:DIGEST
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends nodejs npm && rm -rf /var/lib/apt/lists/*
 USER agent
@@ -307,7 +307,7 @@ COPY --chown=agent package.json package-lock.json /tmp/deps/
 RUN cd /tmp/deps && npm ci --ignore-scripts && rm -rf /tmp/deps
 ```
 
-The image's name, the package names and the user (`agent` here) are placeholders: check them against the image sbx uses on your Mac. Rebuild it when the lockfile changes.
+The base is pinned by digest too, for the same reason: `docker buildx imagetools inspect docker/sandbox-templates:claude-code` prints the digest the tag points to now. The image's name, the package names and the user (`agent` here) are placeholders: check them against the image sbx uses on your Mac. Rebuild it when the lockfile changes.
 
 **Files handed back.** Whatever a run leaves in `/tmp/agentctl-output/` in the sandbox is copied to the Mac when the run ends, in any mode, before the sandbox is removed. It goes to `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/LABEL-HARNESS-STAMP.out/`, next to the run's log, and the run prints `output: <path>`. The copy is data, and nothing runs it. The sandbox sends the folder as a tar archive on the output of `sbx exec NAME -- tar -C /tmp/agentctl-output -cf - .`, and the kit unpacks it on the Mac itself, so `sbx` writes nothing on the Mac: only regular files and folders, never a path that is absolute or contains `..`, into a new folder only you can read (mode 700), every file mode 600. Anything else in the archive, a symbolic or hard link or a device for example, is skipped with a warning. The output may be at most 50 MB: the kit asks the sandbox's `du` first, and counts the bytes as they arrive, which is what holds; over the cap, nothing is kept. The copy may take at most 120 seconds (`AGENT_OUTPUT_TIMEOUT`), and a signal during it, or during the removal that follows, does not stop the removal. The removal itself may take at most 120 seconds (`AGENT_RM_TIMEOUT`); if it takes longer it is stopped, with a warning to run `agentctl clean`. A failed copy is a warning and does not change the run's exit status. When the folder does not exist in the sandbox, nothing is copied. The sandbox still holds its token while the copy runs: the kit knows no sbx command that takes a secret away from a running sandbox.
 

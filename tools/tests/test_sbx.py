@@ -51,6 +51,10 @@ if [ "$1 $2" = "secret ls" ]; then
   [ "${SBX_FAIL:-}" = secret ] && exit 1
   [ -n "${SBX_SECRETS:-}" ] && printf '%b\n' "$SBX_SECRETS"; exit 0
 fi
+if [ "$1 $2" = "template ls" ]; then
+  [ "${SBX_FAIL:-}" = template ] && exit 1
+  printf 'TEMPLATE TAG\n'; [ -n "${SBX_TEMPLATES:-}" ] && printf '%b\n' "$SBX_TEMPLATES"; exit 0
+fi
 if [ "$1" = run ] && [ -n "${SBX_SLOW_RUN:-}" ]; then exec sleep "$SBX_SLOW_RUN"; fi
 if [ "$1" = rm ] && [ -n "${SBX_RM_HANG:-}" ]; then exec sleep "$SBX_RM_HANG"; fi
 if [ "$1" = exec ] && [ "$3 $4 $5" = "-- du -sk" ]; then
@@ -629,43 +633,79 @@ class RunOptionTests(unittest.TestCase):
     DIGEST = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
     def test_a_template_reaches_create_and_the_start_line(self):
-        for ref in ("docker.io/acme/agent-node@" + self.DIGEST, "agent-node:v1", "localhost:5000/n@" + self.DIGEST):
+        for ref in ("docker.io/acme/agent-node@" + self.DIGEST, "acme/agent-node@" + self.DIGEST,
+                    "localhost:5000/n:v2@" + self.DIGEST, "agent-node:v1"):
             with self.subTest(ref=ref):
                 self.log.unlink(missing_ok=True)
-                run, calls = self.agentctl("run", "--template", ref, "--mcp", "a1", "--prompt", "x")
+                run, calls = self.agentctl("run", "--template", ref, "--mcp", "a1", "--prompt", "x",
+                                           SBX_TEMPLATES="agent-node v1")
                 self.assertEqual(run.returncode, 0, run.stderr)
                 create = next(c for c in calls if c.startswith("create"))
                 self.assertIn(f"--template {ref} --static-mcp a1 claude .", create)
                 self.assertIn(f"template={ref}", run.stderr)
 
-    def test_without_a_template_create_uses_the_harness_default(self):
-        run, calls = self.agentctl("run", "--prompt", "x", AGENT_RUN_TEMPLATE="agent-node:v1")
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertNotIn("--template", next(c for c in calls if c.startswith("create")))
-        self.assertNotIn("template=", run.stderr)
+    def test_a_local_template_is_one_sbx_lists_in_either_form(self):
+        for listing in ("agent-node v1", "agent-node:v1 2026-11-29"):
+            with self.subTest(listing=listing):
+                run, _ = self.agentctl("run", "--template", "agent-node:v1", "--prompt", "x", SBX_TEMPLATES=listing)
+                self.assertEqual(run.returncode, 0, run.stderr)
 
-    def test_a_template_from_a_registry_must_be_pinned_by_digest(self):
+    def test_without_a_template_create_uses_the_harness_default(self):
+        for cmd in (("run", "--prompt", "x"), ("check",)):
+            with self.subTest(cmd=cmd):
+                self.log.unlink(missing_ok=True)
+                run, calls = self.agentctl(*cmd, AGENT_RUN_TEMPLATE="agent-node:v1", SBX_TEMPLATES="agent-node v1")
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertNotIn("--template", next(c for c in calls if c.startswith("create")))
+                self.assertNotIn("template=", run.stderr)
+
+    def test_a_template_must_be_pinned_by_digest(self):
+        # Docker reads a name with no host as Docker Hub's: those need a digest too.
         for bad in ("docker.io/acme/agent-node:v1", "ghcr.io/acme/n", "localhost:5000/n:latest",
-                    "docker.io/acme/n@sha256:abc"):
+                    "acme/x:v1", "library/ubuntu", "docker/sandbox-templates:claude-code"):
             with self.subTest(bad=bad):
+                self.log.unlink(missing_ok=True)
                 run, calls = self.agentctl("run", "--template", bad, "--prompt", "x")
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn("pinned by digest", run.stderr)
                 self.assertNotIn("create", self.verbs(calls))
 
+    def test_a_short_name_sbx_does_not_list_needs_a_digest(self):
+        for env in ({}, {"SBX_TEMPLATES": "other v1\nagent-node v2"}, {"SBX_FAIL": "template"}):
+            with self.subTest(env=env):
+                self.log.unlink(missing_ok=True)
+                run, calls = self.agentctl("run", "--template", "agent-node:v1", "--prompt", "x", **env)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("sbx template ls", run.stderr)
+                self.assertNotIn("create", self.verbs(calls))
+        self.log.unlink(missing_ok=True)
+        run, calls = self.agentctl("run", "--template", "node:22", "--prompt", "x")
+        self.assertIn("pinned by digest", run.stderr)
+        self.assertNotIn("create", self.verbs(calls))
+
     def test_bad_template_references_are_refused_before_anything_is_created(self):
-        for bad in ("-x", "Agent", "a b", "a;rm", "a$(id)", "local@" + self.DIGEST, "x" * 256, ""):
+        for bad in ("-x", "Agent", "a b", "a;rm", "a$(id)", "x" * 256, "docker.io/acme/n@sha256:abc",
+                    f"docker.io/x@{self.DIGEST}@{self.DIGEST}", "a::b"):
             with self.subTest(bad=bad):
+                self.log.unlink(missing_ok=True)
                 run, calls = self.agentctl("run", "--template", bad, "--prompt", "x")
                 self.assertNotEqual(run.returncode, 0)
+                self.assertIn("not an image reference", run.stderr)
                 self.assertNotIn("create", self.verbs(calls))
+        self.log.unlink(missing_ok=True)
+        run, calls = self.agentctl("run", "--template", "", "--prompt", "x")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertNotIn("create", self.verbs(calls))
 
     def test_check_runs_the_boundary_checks_in_a_template(self):
-        run, calls = self.agentctl("check", "codex", "--template", "agent-node:v1")
+        run, calls = self.agentctl("check", "codex", "--template", "agent-node:v1", SBX_TEMPLATES="agent-node v1")
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("--template agent-node:v1 codex .", next(c for c in calls if c.startswith("create")))
+        self.log.unlink(missing_ok=True)
         run, calls = self.agentctl("check", "--template", "docker.io/acme/n:v1")
         self.assertNotEqual(run.returncode, 0)
+        self.assertIn("pinned by digest", run.stderr)
+        self.assertNotIn("create", self.verbs(calls))
 
     def test_bad_mcp_names_are_refused_before_anything_is_created(self):
         for bad in ("Host", "-x", "a b", "a/b", "x" * 41, "a;rm", ""):

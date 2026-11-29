@@ -270,7 +270,7 @@ agentctl run
 | `--no-token` | sandbox 裡完全沒有 GitHub credential；kit 會確認 GitHub 拒絕 sandbox 持有的任何 token |
 | `--mcp NAME` | 接上用 `sbx mcp add` 登記過、名為 NAME 的 host MCP server。可以給多次 |
 | `--json` | 只能搭配 `--prompt` 或 `--prompt-file`：結束時在 stdout 印出一行 JSON，其餘輸出都到 stderr |
-| `--template IMAGE` | 從 IMAGE 而不是 harness 的預設 image 啟動 sandbox（`sbx create --template`）；見下方的 **Template**。來自 registry 的 image 必須以 digest 鎖定 |
+| `--template IMAGE` | 從 IMAGE 而不是 harness 的預設 image 啟動 sandbox（`sbx create --template`）；見下方的 **Template**。以 digest 鎖定，或是 `sbx template ls` 列出的本機 template |
 
 無人值守的執行：
 
@@ -292,14 +292,14 @@ image 裡的東西會在每個由它建立的 sandbox 中、在 agent token 旁�
 
 - 從你讀過的 Dockerfile 建置它，`FROM` sbx 預設為該 harness 使用的 image，讓 harness 與 sbx 預期的使用者帳號都在裡面。使用和預設相同的變體（有或沒有 `-docker`）。不要把 agent 工作過的 sandbox 存成 template（`sbx template save`）：那次執行留下的任何東西都會帶進之後的每一次執行，而「每次執行一個全新的 sandbox」正是為了避免這件事。
 - 不要在裡面放任何 credential，建置時也不要：建置時有的，每個 sandbox 都會有。
-- 來自 registry 的 image（以 host 開頭的參照，例如 `docker.io/OWNER/NAME`）必須以 digest 指定，`IMAGE@sha256:...`：能推送到那個 repository 的人，都能把 tag 指向別的內容。kit 會拒絕 tag。sbx 自己從 registry 拉取 template；它不使用 Docker Desktop 的 image store。不含 host 的參照，指的是 sbx 在這台 Mac 上自己的 store 裡的 template，只有你能把它放進去（`sbx template load FILE.tar`），可以用 tag 指定。
+- 以 digest 指定它，`IMAGE@sha256:...`：能推送到某個 image 的 repository 的人，都能把 tag 指向別的內容。不含 host 的名稱也一樣，Docker 會把它當成 Docker Hub 的（`node:22` 就是 `docker.io/library/node:22`，`OWNER/NAME` 就是 `docker.io/OWNER/NAME`）。kit 會拒絕 tag，只有一個例外：不含 `/`、且 `sbx template ls` 有列出的名稱，也就是 sbx 在這台 Mac 上自己的 store 裡的 template，只有你能把它放進去（`sbx template load FILE.tar`）。kit 在 `sbx create` 之前讀取這份列表，讀不到或名稱不在其中時就拒絕。尚未驗證（見 status.md）：列表的格式；sbx 這時是否使用本機的 template，而不是拉取同名的 image；以及 sbx 文件所說的，sbx 自己從 registry 拉取 template、不使用 Docker Desktop 的 image store。
 - 在 Mac 上選擇 template，寫在執行 `agentctl run` 的指令或工具裡，絕不從 repository 裡的檔案讀取：repository 裡的任何東西都不能放寬 sandbox 擁有的東西。
 - 在讓 agent 使用新的 template 之前，先執行 `agentctl check HARNESS --template IMAGE`（檢查清單 A35）：在由它建立的 sandbox 裡，從內部執行邊界檢查。
 
 一個 Node 專案的例子，把 npm 的 cache 放進 image，讓 lockfile 沒變的時候 `npm ci --offline` 不需要 registry：
 
 ```dockerfile
-FROM docker/sandbox-templates:claude-code
+FROM docker/sandbox-templates:claude-code@sha256:DIGEST
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends nodejs npm && rm -rf /var/lib/apt/lists/*
 USER agent
@@ -307,7 +307,7 @@ COPY --chown=agent package.json package-lock.json /tmp/deps/
 RUN cd /tmp/deps && npm ci --ignore-scripts && rm -rf /tmp/deps
 ```
 
-image 的名稱、套件名稱與使用者（這裡是 `agent`）都是佔位用的：請對照你 Mac 上 sbx 使用的 image 確認。lockfile 改變時重新建置。
+基礎 image 也以 digest 鎖定，理由相同：`docker buildx imagetools inspect docker/sandbox-templates:claude-code` 會印出這個 tag 目前指向的 digest。image 的名稱、套件名稱與使用者（這裡是 `agent`）都是佔位用的：請對照你 Mac 上 sbx 使用的 image 確認。lockfile 改變時重新建置。
 
 **交回的檔案。** 執行留在 sandbox 中 `/tmp/agentctl-output/` 的東西，會在執行結束時（任何模式）、sandbox 被移除之前複製到 Mac。目的地是 `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/LABEL-HARNESS-STAMP.out/`，就在這次執行的 log 旁邊，執行會印出 `output: <path>`。複製過來的只是資料，不會有任何東西執行它。sandbox 透過 `sbx exec NAME -- tar -C /tmp/agentctl-output -cf - .` 的輸出，把資料夾以 tar archive 送出，由 kit 自己在 Mac 上解開，所以 `sbx` 不會在 Mac 上寫入任何東西：只接受一般檔案和資料夾，絕不接受絕對路徑或含有 `..` 的路徑，放進一個只有你能讀取的新資料夾（mode 700），每個檔案都是 mode 600。archive 裡的其他東西（例如 symbolic link、hard link 或 device）會被略過並發出警告。輸出最多 50 MB：kit 先問 sandbox 的 `du`，再在資料送達時計算 byte 數，真正把關的是後者；超過上限時什麼都不保留。複製最多花 120 秒（`AGENT_OUTPUT_TIMEOUT`），複製期間或之後移除 sandbox 期間收到的 signal，都不會中斷移除。移除本身最多花 120 秒（`AGENT_RM_TIMEOUT`）；超過時會被停止，並警告你執行 `agentctl clean`。複製失敗只是警告，不會改變執行的結束狀態。sandbox 中沒有這個資料夾時，不會複製任何東西。複製期間 sandbox 仍持有它的 token：kit 不知道有哪個 sbx 指令能從執行中的 sandbox 收回 secret。
 

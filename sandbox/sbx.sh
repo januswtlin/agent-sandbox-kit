@@ -94,20 +94,28 @@ valid_harness() { case "$1" in claude|codex|ollama) ;; *) die "unknown harness: 
 valid_label() { [[ "$1" =~ ^[a-z0-9][a-z0-9-]{0,19}$ ]] || die "not a label (a-z, 0-9, -; at most 20): $1"; }
 valid_mcp() { [[ "$1" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] || die "not an MCP server name (a-z, 0-9, -; at most 40): $1"; }
 # A template: the image a sandbox starts from instead of the harness's default
-# (`sbx create --template`). One from a registry must be pinned by digest, since
-# whoever can push to that repository can move a tag. One without a registry host is
-# a template in sbx's own store on this Mac (`sbx template load`), which only this
-# Mac's user can put there.
-valid_template() {
-  [ "${#1}" -le 255 ] && [[ "$1" =~ ^[a-z0-9][a-z0-9._/:@-]*$ ]] \
-    || die "not an image reference: $1"
-  local first="${1%%/*}"
-  if [ "$first" != "$1" ] && { [[ "$first" == *.* ]] || [[ "$first" == *:* ]] || [ "$first" = localhost ]; }; then
-    [[ "$1" =~ @sha256:[0-9a-f]{64}$ ]] \
-      || die "a template from a registry must be pinned by digest (IMAGE@sha256:...): $1"
-  else
-    [[ "$1" != *@* ]] || die "not an image reference: $1"
-  fi
+# (`sbx create --template`). It must be pinned by digest (IMAGE@sha256:...), since
+# whoever can push to an image's repository can move a tag; Docker reads a name with
+# no host as Docker Hub's (node:22 is docker.io/library/node:22). The one exception,
+# checked in create: a name with no `/` that `sbx template ls` lists, a template in
+# sbx's own store on this Mac (`sbx template load`), which only this Mac's user can
+# put there.
+TEMPLATE_RE='^([a-z0-9][a-z0-9.-]*(:[0-9]+)?/)?[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$'
+valid_template() {  # the reference's form; a tag without a digest only for a local name
+  [ "${#1}" -le 255 ] && [[ "$1" =~ $TEMPLATE_RE ]] || die "not an image reference: $1"
+  pinned_template "$1" || [[ "$1" != */* ]] \
+    || die "a template must be pinned by digest (IMAGE@sha256:...): $1"
+}
+pinned_template() { [[ "$1" =~ @sha256:[0-9a-f]{64}$ ]]; }
+local_template() {  # local_template NAME:TAG: `sbx template ls` lists it; fails closed
+  local listing name="${1%:*}" tag="${1##*:}"
+  [ "$name" != "$1" ] || tag=latest
+  listing="$(sbx template ls 2>/dev/null)" || return 1
+  # Not verified: the listing's columns. Accept NAME:TAG as one field, or NAME and TAG
+  # as the first two.
+  printf '%s\n' "$listing" | awk -v ref="$1" -v n="$name" -v t="$tag" \
+    '{ for (i = 1; i <= NF; i++) if ($i == ref || $i == n ":" t) f = 1; if ($1 == n && $2 == t) f = 1 }
+     END { exit f ? 0 : 1 }'
 }
 valid_name() { [ "${#1}" -le 63 ] || die "sandbox name too long (${#1} > 63 characters): $1"; }
 
@@ -369,7 +377,12 @@ create() {  # create NAME HARNESS NETWORK SETTINGS_FILE RECORD TOKEN [MCP...]
   valid_name "$1"
   case "$6" in github|none) ;; *) die "unknown token mode: $6" ;; esac
   local mcp_flags=() mcp_names="" m template_flags=() template="${AGENT_RUN_TEMPLATE:-}"
-  if [ -n "$template" ]; then valid_template "$template"; template_flags=(--template "$template"); fi
+  if [ -n "$template" ]; then
+    valid_template "$template"
+    pinned_template "$template" || local_template "$template" \
+      || die "a template must be pinned by digest (IMAGE@sha256:...), or be one \`sbx template ls\` lists on this Mac: $template"
+    template_flags=(--template "$template")
+  fi
   for m in "${@:7}"; do
     valid_mcp "$m"
     mcp_flags+=(--static-mcp "$m"); mcp_names="${mcp_names:+$mcp_names,}$m"
@@ -452,7 +465,7 @@ conflict() {
 }
 
 usage_run() {
-  sed -n '6,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  sed -n '6,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
   exit 1
 }
 
