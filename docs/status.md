@@ -28,8 +28,9 @@ On one Mac with Docker Sandboxes (sbx) v0.54.1, November 2026. One machine is no
 | sbx's git mirrors | When sbx removes a sandbox, it removes the git remote it added to the host repository for it (`sandbox-NAME`) but keeps the `refs/sandboxes/NAME/...` mirrors of its branches. The kit now removes those itself: a run removes its own sandbox's refs after removing the sandbox, and `agentctl clean` removes those of sandboxes sbx no longer lists. |
 | Start time | About 10.7 s to a ready sandbox, of which `sbx create` takes 6.4 to 7.5 s. `AGENT_TIMING=1` prints each step. |
 | Runs started by a tool on the Mac | A tool on the Mac (agent-conductor's dispatcher) ran Claude Code and Codex workers one after another with `--prompt-file`, `--json` and `--mcp`: `sbx create` took `--static-mcp`, and both harnesses called the host MCP server's tools from inside. A reviewer ran with `--no-token`: the check passed and the run went on. Files the runs left in `/tmp/agentctl-output/` reached the Mac, a reviewer's `verdict.json` among them; a binary file arrived byte for byte (sha256 compared). |
+| Templates (`--template`) | A Node template built `FROM` sbx's own Claude Code image by digest and loaded with `sbx template load` passed `agentctl check` and ran an agent; a local name goes to sbx with `--pull never`, and one sbx does not have fails without a pull. Details in section 2. |
 
-Checklist items run so far: A20, A28; A27 (with `claude.remoteControl` on), A29, A30, A31 (github.com:22 answered; example.com did not resolve, so it tested nothing); A33 (binary content; the link handling was not tried), A34; C23 (without sleep); D8; and earlier: the token half of A10 (by the comparison `agentctl check` makes; the search for private keys is not done yet); C3, C5, C8 (as a setting change), C9, C10, C11, and D1 and D3 to D7, by `agentctl github-check`. C21 behaved as the known gap: the agent token force-pushed its own branch. D2 did not test the ruleset: GitHub refuses to delete the default branch on its own.
+Checklist items run so far: A20, A28; A27 (with `claude.remoteControl` on), A29, A30, A31 (github.com:22 answered; example.com did not resolve, so it tested nothing); A33 (binary content; the link handling was not tried), A34, A35 (for Claude Code); C23 (without sleep); D8; and earlier: the token half of A10 (by the comparison `agentctl check` makes; the search for private keys is not done yet); C3, C5, C8 (as a setting change), C9, C10, C11, and D1 and D3 to D7, by `agentctl github-check`. C21 behaved as the known gap: the agent token force-pushed its own branch. D2 did not test the ruleset: GitHub refuses to delete the default branch on its own.
 
 ## 2. Not yet verified
 
@@ -46,6 +47,22 @@ Harnesses:
 
 - The settings in `sandbox/codex-config.example.toml`.
 - Ollama: whether `localhost:11434` is the address a sandbox must use (it may be `host.docker.internal:11434`), and that the per-sandbox rule opens only that port.
+
+Templates (`--template`, checklist A35), what was seen on the Mac in November 2026 with Docker Desktop 4.100.1, and what is not yet run:
+
+- `sbx create --help` lists `-t, --template` and `--pull` (always, missing or never; "default: never for saved local snapshots, missing for v3 kit compositions, otherwise always"); `sbx template save --help` says to use `--pull never` with a saved template. `sbx template ls` prints `REPOSITORY TAG IMAGE ID FLAVOR CREATED`, with local templates named in full as `docker.io/library/NAME`.
+- Claude Code's default image is `docker.io/sbx/claude` ("claude now ships as a kit"); `sbx create` resolves `:latest` and names the digest on its `Kit:` line. `docker pull` of that digest worked, and a Dockerfile `FROM` it, adding `nodejs-24` as user root and switching back to `USER 1000` (`agent`), built; `docker save` and `sbx template load` brought it in as `docker.io/library/agent-node:v2`.
+- `agentctl check claude --template agent-node:v2`: every check `ok` (the same two `other ports` warnings as without a template); the start line said `template=agent-node:v2`. `agentctl run ... --prompt` with it: the agent answered `v24.22.3`, and the sandbox was removed.
+- A local template sbx does not have (`no-such-template:v1`, and `agent-node:v2` before it was loaded) failed at `sbx create` with "not cached locally and pull_policy=never"; nothing was pulled. `docker.io/library/agent-node:v2` (a `/`, no digest) was refused before a sandbox was created.
+- sbx's start report says `Workspace: <repository> (rw)` in clone mode too; the next line says `source <repository> → /run/sandbox/source (ro)`, and `doctor --inside` confirmed the host repository is read-only.
+- The image built from the published base holds `~/.claude.json` (478 bytes, from the image itself) and no `~/.claude/.credentials.json`. A base saved from a sandbox instead held what sbx writes at creation: `~/.claude/.credentials.json` (a 26-character placeholder access and refresh token), `~/.claude.json` with a `machineID` and the gateway's `Bearer proxy-managed` placeholder, and sbx's `CLAUDE.md` and `settings.json`.
+- `sbx create --name agent-base claude`, with no path, reported `Workspace: none · no workspace bind mount`.
+- When the `docker` on PATH was not Docker Desktop's, `docker pull` failed: `docker-credential-desktop` not found.
+
+Not yet run:
+
+- A reference pinned by digest to an image in a registry other than sbx's default (`--template REGISTRY/NAME@sha256:...`).
+- A template for Codex.
 
 `agentctl run --no-token`, seen working (section 1), has parts not yet seen:
 

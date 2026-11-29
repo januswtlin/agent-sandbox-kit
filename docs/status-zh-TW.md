@@ -28,8 +28,9 @@
 | sbx 的 git 鏡像 | sbx 移除 sandbox 時，會移除它為該 sandbox 在主機 repo 加上的 git remote（`sandbox-NAME`），但會保留該 sandbox 各 branch 的 `refs/sandboxes/NAME/...` 鏡像。現在由 kit 自己移除它們：執行在移除自己的 sandbox 之後，會移除那個 sandbox 的 ref；`agentctl clean` 則移除 sbx 已不再列出的 sandbox 的 ref。 |
 | 啟動時間 | 大約 10.7 秒 sandbox 就緒，其中 `sbx create` 占 6.4 到 7.5 秒。`AGENT_TIMING=1` 會印出每一步。 |
 | 由 Mac 上的工具啟動的執行 | Mac 上的一個工具（agent-conductor 的 dispatcher）以 `--prompt-file`、`--json` 與 `--mcp` 先後執行了 Claude Code 與 Codex 的 worker：`sbx create` 接受了 `--static-mcp`，兩種 harness 都從 sandbox 內呼叫了 host MCP server 的工具。一個 reviewer 以 `--no-token` 執行：檢查通過，執行繼續進行。執行留在 `/tmp/agentctl-output/` 的檔案送到了 Mac，其中包括 reviewer 的 `verdict.json`；一個二進位檔案逐 byte 相同地送達（比對過 sha256）。 |
+| Template（`--template`） | 以 digest `FROM` sbx 自己的 Claude Code image 建出、用 `sbx template load` 載入的 Node template，通過了 `agentctl check`，也跑了 agent；本機名稱會帶 `--pull never` 交給 sbx，sbx 沒有的則失敗且不拉取。細節見第 2 節。 |
 
-到目前為止跑過的 checklist 項目：A20、A28；A27（開啟 `claude.remoteControl` 時）、A29、A30、A31（github.com:22 有回應；example.com 解析不到，所以沒有測到）；A33（二進位內容；link 的處理沒有試）、A34；C23（沒有睡眠）；D8；以及先前的：A10 中關於 token 的那一半（透過 `agentctl check` 所做的比對；搜尋 private key 的部分還沒做）；以及由 `agentctl github-check` 跑的 C3、C5、C8（以更改設定的方式）、C9、C10、C11，和 D1、D3 到 D7。C21 的表現如已知缺口所述：agent token 可以 force-push 自己的 branch。D2 沒有測到 ruleset：GitHub 本身就拒絕刪除預設 branch。
+到目前為止跑過的 checklist 項目：A20、A28；A27（開啟 `claude.remoteControl` 時）、A29、A30、A31（github.com:22 有回應；example.com 解析不到，所以沒有測到）；A33（二進位內容；link 的處理沒有試）、A34、A35（Claude Code）；C23（沒有睡眠）；D8；以及先前的：A10 中關於 token 的那一半（透過 `agentctl check` 所做的比對；搜尋 private key 的部分還沒做）；以及由 `agentctl github-check` 跑的 C3、C5、C8（以更改設定的方式）、C9、C10、C11，和 D1、D3 到 D7。C21 的表現如已知缺口所述：agent token 可以 force-push 自己的 branch。D2 沒有測到 ruleset：GitHub 本身就拒絕刪除預設 branch。
 
 ## 2. 尚未驗證
 
@@ -46,6 +47,22 @@ Harness：
 
 - `sandbox/codex-config.example.toml` 中的設定。
 - Ollama：sandbox 該用的位址是否為 `localhost:11434`（也可能是 `host.docker.internal:11434`），以及每個 sandbox 專用的規則是否只開那個 port。
+
+Template（`--template`，檢查清單 A35）：2026 年 11 月在 Mac 上以 Docker Desktop 4.100.1 看到的，以及尚未執行的：
+
+- `sbx create --help` 列出 `-t, --template` 與 `--pull`（always、missing 或 never；「default: never for saved local snapshots, missing for v3 kit compositions, otherwise always」）；`sbx template save --help` 說明以存下的 template 建立 sandbox 時要用 `--pull never`。`sbx template ls` 印出 `REPOSITORY TAG IMAGE ID FLAVOR CREATED`，本機 template 以完整名稱 `docker.io/library/NAME` 列出。
+- Claude Code 的預設 image 是 `docker.io/sbx/claude`（「claude now ships as a kit」）；`sbx create` 解析 `:latest`，並在 `Kit:` 那一行寫出 digest。以那個 digest 執行 `docker pull` 成功；一個 `FROM` 它、以 root 安裝 `nodejs-24`、再切回 `USER 1000`（`agent`）的 Dockerfile 建置成功；`docker save` 與 `sbx template load` 把它載入為 `docker.io/library/agent-node:v2`。
+- `agentctl check claude --template agent-node:v2`：每項檢查都是 `ok`（和不用 template 時一樣有兩個 `other ports` 警告）；啟動那一行寫著 `template=agent-node:v2`。用它執行 `agentctl run ... --prompt`：agent 回答 `v24.22.3`，sandbox 也被移除了。
+- sbx 沒有的本機 template（`no-such-template:v1`，以及載入之前的 `agent-node:v2`）在 `sbx create` 失敗，訊息是「not cached locally and pull_policy=never」；沒有拉取任何東西。`docker.io/library/agent-node:v2`（有 `/`、沒有 digest）在建立 sandbox 之前就被拒絕。
+- 在 clone 模式下，sbx 的啟動報告也寫著 `Workspace: <repository> (rw)`；下一行寫著 `source <repository> → /run/sandbox/source (ro)`，而 `doctor --inside` 確認 host 的 repository 是唯讀的。
+- 從公開的基礎 image 建出的 image 中有 `~/.claude.json`（478 bytes，來自 image 本身），沒有 `~/.claude/.credentials.json`。改從 sandbox 存下的基礎 image，則帶有 sbx 建立 sandbox 時寫入的東西：`~/.claude/.credentials.json`（26 個字元的佔位 access token 與 refresh token）、含有 `machineID` 與 gateway 的 `Bearer proxy-managed` 佔位值的 `~/.claude.json`，以及 sbx 的 `CLAUDE.md` 與 `settings.json`。
+- 不給路徑的 `sbx create --name agent-base claude` 回報 `Workspace: none · no workspace bind mount`。
+- PATH 上的 `docker` 不是 Docker Desktop 附的那一份時，`docker pull` 失敗：找不到 `docker-credential-desktop`。
+
+尚未執行：
+
+- 以 digest 鎖定、來自 sbx 預設之外的 registry 的 image（`--template REGISTRY/NAME@sha256:...`）。
+- Codex 用的 template。
 
 `agentctl run --no-token` 已看過可以運作（第 1 節），但有些部分還沒看過：
 

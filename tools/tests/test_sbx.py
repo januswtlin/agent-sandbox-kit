@@ -626,6 +626,81 @@ class RunOptionTests(unittest.TestCase):
         _, calls = self.agentctl("run", "--prompt", "x")
         self.assertNotIn("--static-mcp", [c for c in calls if c.startswith("create")][-1])
 
+    DIGEST = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+    def create_call(self, calls):
+        return next(c for c in calls if c.startswith("create"))
+
+    def test_a_pinned_template_reaches_create_and_the_start_line(self):
+        for ref in ("docker.io/acme/agent-node@" + self.DIGEST, "acme/agent-node@" + self.DIGEST,
+                    "localhost:5000/n:v2@" + self.DIGEST, "agent-node@" + self.DIGEST):
+            with self.subTest(ref=ref):
+                self.log.unlink(missing_ok=True)
+                run, calls = self.agentctl("run", "--template", ref, "--mcp", "a1", "--prompt", "x")
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertIn(f"--template {ref} --static-mcp a1 claude .", self.create_call(calls))
+                self.assertIn(f"template={ref}", run.stderr)
+
+    def test_a_local_template_is_never_pulled(self):
+        # sbx lists local templates as docker.io/library/NAME, Docker Hub's namespace,
+        # so a name alone could be pulled from there; --pull never rules that out.
+        for ref in ("agent-node:v1", "agent-node", "node:22"):
+            with self.subTest(ref=ref):
+                self.log.unlink(missing_ok=True)
+                run, calls = self.agentctl("run", "--template", ref, "--prompt", "x")
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertIn(f"--template {ref} --pull never claude .", self.create_call(calls))
+                self.assertNotIn("template", self.verbs(calls))     # no `sbx template ls`
+
+    def test_without_a_template_create_uses_the_harness_default(self):
+        for cmd in (("run", "--prompt", "x"), ("check",)):
+            with self.subTest(cmd=cmd):
+                self.log.unlink(missing_ok=True)
+                run, calls = self.agentctl(*cmd, AGENT_RUN_TEMPLATE="agent-node:v1")
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertNotIn("--template", self.create_call(calls))
+                self.assertNotIn("--pull", self.create_call(calls))
+                self.assertNotIn("template=", run.stderr)
+
+    def test_a_template_with_a_path_must_be_pinned_by_digest(self):
+        for bad in ("docker.io/acme/agent-node:v1", "ghcr.io/acme/n", "localhost:5000/n:latest",
+                    "acme/x:v1", "library/ubuntu", "docker.io/library/agent-node:v1"):
+            with self.subTest(bad=bad):
+                self.log.unlink(missing_ok=True)
+                run, calls = self.agentctl("run", "--template", bad, "--prompt", "x")
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("pinned by digest", run.stderr)
+                self.assertNotIn("create", self.verbs(calls))
+
+    def test_bad_template_references_are_refused_before_anything_is_created(self):
+        for bad in ("-x", "Agent", "a b", "a;rm", "a$(id)", "x" * 256, "docker.io/acme/n@sha256:abc",
+                    f"docker.io/x@{self.DIGEST}@{self.DIGEST}", "a::b"):
+            with self.subTest(bad=bad):
+                self.log.unlink(missing_ok=True)
+                run, calls = self.agentctl("run", "--template", bad, "--prompt", "x")
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("not an image reference", run.stderr)
+                self.assertNotIn("create", self.verbs(calls))
+        self.log.unlink(missing_ok=True)
+        run, calls = self.agentctl("run", "--template", "", "--prompt", "x")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertNotIn("create", self.verbs(calls))
+
+    def test_check_runs_the_boundary_checks_in_a_template(self):
+        run, calls = self.agentctl("check", "codex", "--template", "agent-node:v1")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("--template agent-node:v1 --pull never codex .", self.create_call(calls))
+        self.log.unlink(missing_ok=True)
+        pinned = "docker.io/acme/n@" + self.DIGEST
+        run, calls = self.agentctl("check", "--template", pinned)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(f"--template {pinned} claude .", self.create_call(calls))
+        self.log.unlink(missing_ok=True)
+        run, calls = self.agentctl("check", "--template", "docker.io/acme/n:v1")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("pinned by digest", run.stderr)
+        self.assertNotIn("create", self.verbs(calls))
+
     def test_bad_mcp_names_are_refused_before_anything_is_created(self):
         for bad in ("Host", "-x", "a b", "a/b", "x" * 41, "a;rm", ""):
             with self.subTest(bad=bad):

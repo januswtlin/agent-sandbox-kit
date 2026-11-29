@@ -5,10 +5,11 @@
 #   agentctl setup     once per Mac: lock sbx down
 #   agentctl run [HARNESS] [--agent | --prompt TEXT | --prompt-file FILE] [--build-network]
 #                [--settings FILE] [--label NAME] [--no-token] [--mcp NAME]... [--json]
+#                [--template IMAGE]
 #                      a fresh sandbox for the repository you are in, removed when it
 #                      ends: a shell in it by default, the agent itself with --agent,
 #                      or the agent unattended on one prompt with --prompt or --prompt-file
-#   agentctl check [HARNESS]
+#   agentctl check [HARNESS] [--template IMAGE]
 #                      a fresh sandbox that runs the boundary checks from inside
 #
 # HARNESS is claude (default), codex or ollama: the agent the sandbox is made for.
@@ -92,6 +93,21 @@ short_hash() { python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.argv
 valid_harness() { case "$1" in claude|codex|ollama) ;; *) die "unknown harness: $1 (claude, codex or ollama)" ;; esac; }
 valid_label() { [[ "$1" =~ ^[a-z0-9][a-z0-9-]{0,19}$ ]] || die "not a label (a-z, 0-9, -; at most 20): $1"; }
 valid_mcp() { [[ "$1" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] || die "not an MCP server name (a-z, 0-9, -; at most 40): $1"; }
+# A template: the image a sandbox starts from instead of the harness's default
+# (`sbx create --template`). It must be pinned by digest (IMAGE@sha256:...), since
+# whoever can push to an image's repository can move a tag. The one exception: a name
+# with no `/`, which create passes with `--pull never`, so that sbx takes it from its
+# own store on this Mac (a template saved with `sbx template save` or loaded with
+# `sbx template load`), which only this Mac's user can put there, and never pulls it.
+# sbx lists such a template as docker.io/library/NAME, Docker Hub's own namespace
+# (seen on the Mac), so the name alone cannot tell the two apart; the pull policy can.
+TEMPLATE_RE='^([a-z0-9][a-z0-9.-]*(:[0-9]+)?/)?[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$'
+valid_template() {  # the reference's form; a tag without a digest only for a local name
+  [ "${#1}" -le 255 ] && [[ "$1" =~ $TEMPLATE_RE ]] || die "not an image reference: $1"
+  pinned_template "$1" || [[ "$1" != */* ]] \
+    || die "a template must be pinned by digest (IMAGE@sha256:...), or be a local one named without a /: $1"
+}
+pinned_template() { [[ "$1" =~ @sha256:[0-9a-f]{64}$ ]]; }
 valid_name() { [ "${#1}" -le 63 ] || die "sandbox name too long (${#1} > 63 characters): $1"; }
 
 # The repository the sandbox is for: AGENT_PROJECT_DIR, or the one the current
@@ -351,7 +367,13 @@ create() {  # create NAME HARNESS NETWORK SETTINGS_FILE RECORD TOKEN [MCP...]
   # already taken is never written, so another run's sandbox is never removed.
   valid_name "$1"
   case "$6" in github|none) ;; *) die "unknown token mode: $6" ;; esac
-  local mcp_flags=() mcp_names="" m
+  local mcp_flags=() mcp_names="" m template_flags=() template="${AGENT_RUN_TEMPLATE:-}"
+  if [ -n "$template" ]; then
+    valid_template "$template"
+    template_flags=(--template "$template")
+    # A local template: never pulled, so a tag of the same name elsewhere cannot stand in.
+    pinned_template "$template" || template_flags+=(--pull never)
+  fi
   for m in "${@:7}"; do
     valid_mcp "$m"
     mcp_flags+=(--static-mcp "$m"); mcp_names="${mcp_names:+$mcp_names,}$m"
@@ -364,7 +386,7 @@ create() {  # create NAME HARNESS NETWORK SETTINGS_FILE RECORD TOKEN [MCP...]
   printf '%s\n' "$1" > "$5"
   timing "checks before create"
   # ${a[@]+...}: an empty array under set -u, in bash 3.2 too.
-  (cd "$project" && sbx create --clone --name "$1" ${mcp_flags[@]+"${mcp_flags[@]}"} "$2" .)
+  (cd "$project" && sbx create --clone --name "$1" ${template_flags[@]+"${template_flags[@]}"} ${mcp_flags[@]+"${mcp_flags[@]}"} "$2" .)
   timing "sbx create"
   # The network rules this sandbox gets come first, on their own: they are quick, and
   # the probes must see them. Then two things that do not depend on each other run
@@ -424,8 +446,8 @@ create() {  # create NAME HARNESS NETWORK SETTINGS_FILE RECORD TOKEN [MCP...]
   fi
   timing "harness settings"
   trap - EXIT
-  if [ "$6" = github ]; then echo "sandbox $1: network=$3 token=app${mcp_names:+ mcp=$mcp_names}"
-  else echo "sandbox $1: network=$3 token=none${mcp_names:+ mcp=$mcp_names}"; fi
+  if [ "$6" = github ]; then echo "sandbox $1: network=$3 token=app${mcp_names:+ mcp=$mcp_names}${template:+ template=$template}"
+  else echo "sandbox $1: network=$3 token=none${mcp_names:+ mcp=$mcp_names}${template:+ template=$template}"; fi
 }
 
 conflict() {
@@ -515,7 +537,8 @@ start() {
   # untrapped SIGHUP.
   trap 'exit 129' HUP
   rc=0
-  AGENT_PROJECT_DIR="$project" bash "${BASH_SOURCE[0]}" _create "$name" "$1" "$2" "$3" "$record" "$token" "${@:6}" > "$log" 2>&1 || rc=$?
+  # The template is passed only from this run's own --template, never inherited.
+  AGENT_PROJECT_DIR="$project" AGENT_RUN_TEMPLATE="${template:-}" bash "${BASH_SOURCE[0]}" _create "$name" "$1" "$2" "$3" "$record" "$token" "${@:6}" > "$log" 2>&1 || rc=$?
   if [ "$rc" -ne 0 ]; then
     cat "$log" >&2
     exit 1
@@ -938,7 +961,7 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
       for arg in "$@"; do [ "$arg" != --json ] || json_wrapper "$@"; done
     fi
     harness="claude"; network="base"; settings="$here/claude-settings.json"; label=run; prompt=""; mode="shell"
-    token_mode="github"; mcps=(); json=0
+    token_mode="github"; mcps=(); json=0; template=""
     while [ $# -gt 0 ]; do
       case "$1" in
         claude|codex|ollama) harness="$1" ;;
@@ -954,6 +977,7 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
           prompt="$(cat -- "$prompt_file" && printf x)" || die "cannot read the prompt file: $prompt_file"
           prompt="${prompt%x}"; mode="prompt"; shift ;;
         --no-token) token_mode="none" ;;
+        --template) valid_template "${2:?--template needs an image}"; template="$2"; shift ;;
         --mcp)
           valid_mcp "${2:?--mcp needs a name}"
           case " ${mcps[*]-} " in *" $2 "*) ;; *) mcps+=("$2") ;; esac   # each once
@@ -1048,7 +1072,15 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
     ;;
   check)
     shift
-    harness="${1:-claude}"
+    harness="claude"; template=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        claude|codex|ollama) harness="$1" ;;
+        --template) valid_template "${2:?--template needs an image}"; template="$2"; shift ;;
+        *) die "unknown option: $1 (agentctl check [HARNESS] [--template IMAGE])" ;;
+      esac
+      shift
+    done
     start "$harness" base "$here/claude-settings.json" check
     copy_tools "$name"
     status=0
@@ -1068,7 +1100,7 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
     exit "$status"
     ;;
   *)
-    sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 1
     ;;
 esac

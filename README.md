@@ -23,7 +23,7 @@ All commands go through the `agentctl` launcher.
 |---|---|
 | `agentctl setup` | Once per Mac. Locks Docker Sandboxes down: SSH agent forwarding off, shared skills off, a deny-all network preset, the base allowlist. |
 | `agentctl run [claude\|codex\|ollama]` | Run from inside a repository. Starts a fresh sandbox for it and opens a shell in it; you start the agent there. `--agent` goes straight into the agent, `--prompt TEXT` or `--prompt-file FILE` runs it unattended. Files the run leaves in `/tmp/agentctl-output/` are copied to the Mac, and the sandbox is removed, when the run ends. |
-| `agentctl check [HARNESS]` | Starts a fresh sandbox, runs the boundary checks from inside it, removes it. |
+| `agentctl check [HARNESS] [--template IMAGE]` | Starts a fresh sandbox, from a template of your own with `--template`, runs the boundary checks from inside it, removes it. |
 | `agentctl github-check OWNER/REPO` | On a throwaway repository only: tries, with the agent token, what the checklist's sections C and D say an agent must and must not be able to do on GitHub, then removes what it made. |
 | `agentctl doctor` | Checks this Mac's hygiene: repository location, Full Disk Access, backup, Docker Sandboxes installed, agent CLIs on the host. |
 
@@ -31,7 +31,7 @@ All commands go through the `agentctl` launcher.
 
 `agentctl clean` removes sandboxes that runs of the current repository left behind (killed, or the Mac restarted), when none is active. Two more are for admins: `agentctl rulesets [OWNER/REPO] [--main-merge]` applies the suggested GitHub rulesets (`--main-merge` also stops the agent token from merging), and `agentctl version` prints the installed version.
 
-Useful `run` options: `--agent` (start the agent instead of a shell), `--build-network` (also allow package registries), `--settings FILE` (Claude Code deny rules), `--label NAME`, `--prompt TEXT`, `--prompt-file FILE`, `--no-token` (no GitHub token in the sandbox at all), `--mcp NAME` (attach a host MCP server registered with `sbx mcp add`), `--json` (one JSON line on stdout at the end of an unattended run).
+Useful `run` options: `--agent` (start the agent instead of a shell), `--build-network` (also allow package registries), `--settings FILE` (Claude Code deny rules), `--label NAME`, `--prompt TEXT`, `--prompt-file FILE`, `--no-token` (no GitHub token in the sandbox at all), `--mcp NAME` (attach a host MCP server registered with `sbx mcp add`), `--json` (one JSON line on stdout at the end of an unattended run), `--template IMAGE` (start from your own image, pinned by digest, or a local template named without a `/`).
 
 ## Install
 
