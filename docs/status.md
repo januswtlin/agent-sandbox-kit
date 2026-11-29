@@ -47,12 +47,11 @@ Harnesses:
 - The settings in `sandbox/codex-config.example.toml`.
 - Ollama: whether `localhost:11434` is the address a sandbox must use (it may be `host.docker.internal:11434`), and that the per-sandbox rule opens only that port.
 
-Templates (`--template`, checklist A35), not yet run on a Mac; the kit's tests use a stand-in for sbx:
+Templates (`--template`, checklist A35). Seen on the Mac (November 2026): `sbx create --help` lists `-t, --template` ("Container image to use for the sandbox (default: agent-specific image)") and `--pull` (always, missing or never; "default: never for saved local snapshots, missing for v3 kit compositions, otherwise always"); `sbx template ls` prints the columns `REPOSITORY TAG IMAGE ID FLAVOR CREATED`, with the repository in full (`docker.io/library/sandbox-kit-assembled`); the default Claude Code image is assembled by sbx itself; the Mac had a docker client and no daemon. Not yet run; the kit's tests use a stand-in for sbx:
 
-- That `sbx create --clone` takes `--template` (the sbx reference documents `-t, --template` for `sbx create`), and takes an `IMAGE@sha256:...` reference.
-- The format of `sbx template ls`, which the kit reads to accept a local template by tag (it takes `NAME:TAG` as one field, or `NAME` and `TAG` as the first two), and that sbx then takes that local template rather than pulling an image of the same name from Docker Hub. Nor whether the listing also shows images sbx pulled from a registry: if it does, a name like `node 22` would be accepted by tag (A35 records the listing before and after such a pull).
-- That sbx pulls a template from a registry itself and does not use Docker Desktop's image store, as its documentation says.
-- That every `doctor --inside` check passes in a sandbox made from a template built as setup.md describes.
+- That `sbx create --clone` takes `--template` with `--pull never` for a template saved with `sbx template save`, and refuses one it does not have rather than pulling it.
+- That it takes an `IMAGE@sha256:...` reference from a registry.
+- That every `doctor --inside` check passes in a sandbox made from a template made as setup.md describes.
 
 `agentctl run --no-token`, seen working (section 1), has parts not yet seen:
 

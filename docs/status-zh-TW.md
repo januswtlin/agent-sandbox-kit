@@ -47,12 +47,11 @@ Harness：
 - `sandbox/codex-config.example.toml` 中的設定。
 - Ollama：sandbox 該用的位址是否為 `localhost:11434`（也可能是 `host.docker.internal:11434`），以及每個 sandbox 專用的規則是否只開那個 port。
 
-Template（`--template`，檢查清單 A35），尚未在 Mac 上執行過；kit 的測試用的是 sbx 的替身：
+Template（`--template`，檢查清單 A35）。已在 Mac 上看到（2026 年 11 月）：`sbx create --help` 列出 `-t, --template`（「Container image to use for the sandbox (default: agent-specific image)」）與 `--pull`（always、missing 或 never；「default: never for saved local snapshots, missing for v3 kit compositions, otherwise always」）；`sbx template ls` 印出的欄位是 `REPOSITORY TAG IMAGE ID FLAVOR CREATED`，repository 是完整名稱（`docker.io/library/sandbox-kit-assembled`）；預設的 Claude Code image 是 sbx 自己組出來的；那台 Mac 有 docker client 但沒有 daemon。尚未執行；kit 的測試用的是 sbx 的替身：
 
-- `sbx create --clone` 是否接受 `--template`（sbx 的參考文件為 `sbx create` 列出了 `-t, --template`），以及是否接受 `IMAGE@sha256:...` 參照。
-- `sbx template ls` 的格式：kit 讀取它，以便用 tag 接受本機的 template（它接受 `NAME:TAG` 作為一個欄位，或 `NAME` 與 `TAG` 作為前兩個欄位）；以及 sbx 這時是否使用那個本機 template，而不是從 Docker Hub 拉取同名的 image。也還不知道列表是否也會顯示 sbx 從 registry 拉取的 image：如果會，像 `node 22` 這樣的名稱就會以 tag 被接受（A35 會記錄這種拉取前後的列表）。
-- sbx 是否如其文件所說，自己從 registry 拉取 template，不使用 Docker Desktop 的 image store。
-- 在照 setup.md 所述建置的 template 所建立的 sandbox 中，`doctor --inside` 的每項檢查是否都通過。
+- 對用 `sbx template save` 存的 template，`sbx create --clone` 是否接受 `--template` 加上 `--pull never`，以及對它沒有的 template 是否拒絕，而不是去拉取。
+- 它是否接受來自 registry 的 `IMAGE@sha256:...` 參照。
+- 在照 setup.md 所述製作的 template 所建立的 sandbox 中，`doctor --inside` 的每項檢查是否都通過。
 
 `agentctl run --no-token` 已看過可以運作（第 1 節），但有些部分還沒看過：
 

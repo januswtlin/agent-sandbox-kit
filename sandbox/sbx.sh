@@ -95,27 +95,19 @@ valid_label() { [[ "$1" =~ ^[a-z0-9][a-z0-9-]{0,19}$ ]] || die "not a label (a-z
 valid_mcp() { [[ "$1" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] || die "not an MCP server name (a-z, 0-9, -; at most 40): $1"; }
 # A template: the image a sandbox starts from instead of the harness's default
 # (`sbx create --template`). It must be pinned by digest (IMAGE@sha256:...), since
-# whoever can push to an image's repository can move a tag; Docker reads a name with
-# no host as Docker Hub's (node:22 is docker.io/library/node:22). The one exception,
-# checked in create: a name with no `/` that `sbx template ls` lists, a template in
-# sbx's own store on this Mac (`sbx template load`), which only this Mac's user can
-# put there.
+# whoever can push to an image's repository can move a tag. The one exception: a name
+# with no `/`, which create passes with `--pull never`, so that sbx takes it from its
+# own store on this Mac (a template saved with `sbx template save` or loaded with
+# `sbx template load`), which only this Mac's user can put there, and never pulls it.
+# sbx lists such a template as docker.io/library/NAME, Docker Hub's own namespace
+# (seen on the Mac), so the name alone cannot tell the two apart; the pull policy can.
 TEMPLATE_RE='^([a-z0-9][a-z0-9.-]*(:[0-9]+)?/)?[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$'
 valid_template() {  # the reference's form; a tag without a digest only for a local name
   [ "${#1}" -le 255 ] && [[ "$1" =~ $TEMPLATE_RE ]] || die "not an image reference: $1"
   pinned_template "$1" || [[ "$1" != */* ]] \
-    || die "a template must be pinned by digest (IMAGE@sha256:...): $1"
+    || die "a template must be pinned by digest (IMAGE@sha256:...), or be a local one named without a /: $1"
 }
 pinned_template() { [[ "$1" =~ @sha256:[0-9a-f]{64}$ ]]; }
-local_template() {  # local_template NAME:TAG: `sbx template ls` lists it; fails closed
-  local listing name="${1%:*}" tag="${1##*:}"
-  [ "$name" != "$1" ] || tag=latest
-  listing="$(sbx template ls 2>/dev/null)" || return 1
-  # Not verified: the listing's columns. After its header line, accept NAME:TAG as the
-  # first field, or NAME and TAG as the first two; nothing else on a line counts.
-  printf '%s\n' "$listing" | awk -v n="$name" -v t="$tag" \
-    'NR > 1 && ($1 == n ":" t || ($1 == n && $2 == t)) { f = 1 } END { exit f ? 0 : 1 }'
-}
 valid_name() { [ "${#1}" -le 63 ] || die "sandbox name too long (${#1} > 63 characters): $1"; }
 
 # The repository the sandbox is for: AGENT_PROJECT_DIR, or the one the current
@@ -378,9 +370,9 @@ create() {  # create NAME HARNESS NETWORK SETTINGS_FILE RECORD TOKEN [MCP...]
   local mcp_flags=() mcp_names="" m template_flags=() template="${AGENT_RUN_TEMPLATE:-}"
   if [ -n "$template" ]; then
     valid_template "$template"
-    pinned_template "$template" || local_template "$template" \
-      || die "a template must be pinned by digest (IMAGE@sha256:...), or be one \`sbx template ls\` lists on this Mac: $template"
     template_flags=(--template "$template")
+    # A local template: never pulled, so a tag of the same name elsewhere cannot stand in.
+    pinned_template "$template" || template_flags+=(--pull never)
   fi
   for m in "${@:7}"; do
     valid_mcp "$m"
