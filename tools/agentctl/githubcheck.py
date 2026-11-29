@@ -452,10 +452,13 @@ def prepare(repo: str, stamp: str, run=subprocess.run, sleep=time.sleep) -> dict
         found["admin"] = "yes"
         _, default = _gh(f"repos/{repo}", "--jq", ".default_branch", run=run)
         found["default"] = default or "main"
+        # One name per line: a name may contain spaces, and D3 must never be tried
+        # because some other ruleset's name merely contains "main-merge".
         ok, active = _gh(f"repos/{repo}/rulesets", "--jq",
-                         '[.[] | select(.enforcement == "active") | .name] | join(" ")', run=run)
-        if ok and {"main", "tags"} <= set(active.split()):
-            found["rulesets"] = "yes" if "main-merge" in active.split() else "base"
+                         '.[] | select(.enforcement == "active") | .name', run=run)
+        names_active = set(active.splitlines()) if ok else set()
+        if {"main", "tags"} <= names_active:
+            found["rulesets"] = "yes" if "main-merge" in names_active else "base"
         try:
             found["d8"] = compare_rulesets(repo, run=run)
         except Exception as exc:   # never stop the rest of prepare
@@ -536,7 +539,8 @@ def report(lines: list[str], prep: dict[str, str], scopes=("agent", "host")) -> 
     d8 = prep.get("d8", "")
     seen["D8"] = (("PASS", "each matches github/rulesets in the kit") if d8 == "PASS" else
                   ("FAIL", d8[5:]) if d8.startswith("FAIL") else ("SKIP", "not compared"))
-    if prep.get("pr_opened") and not prep.get("pr") and seen.get("D3", ("",))[0] == "SKIP":
+    if (prep.get("rulesets") == "yes" and prep.get("pr_opened") and not prep.get("pr")
+            and seen.get("D3", ("",))[0] == "SKIP"):
         seen["D3"] = ("SKIP", "the pull request opened by a person never became mergeable")
     rows, failed = [], 0
     for item, what, scope in ITEMS:

@@ -23,7 +23,7 @@ for arg in "$@"; do
   case "$arg" in
     --main-merge) main_merge=yes ;;
     -*) echo "unknown option: $arg" >&2; exit 2 ;;
-    *) repo="$arg" ;;
+    *) [ -z "$repo" ] || { echo "unexpected argument: $arg" >&2; exit 2; }; repo="$arg" ;;
   esac
 done
 repo="${repo:-$(gh repo view --json nameWithOwner --jq .nameWithOwner)}"
@@ -31,8 +31,11 @@ dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/rulesets" && pwd)"
 
 for file in "$dir"/*.json; do
   name="$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["name"])' "$file")"
-  [ "$name" != "main-merge" ] || [ "$main_merge" = yes ] || continue
   id="$(gh api "repos/$repo/rulesets" --jq ".[] | select(.name==\"$name\") | .id")"
+  if [ "$name" = "main-merge" ] && [ "$main_merge" != yes ]; then
+    [ -z "$id" ] || echo "left ruleset 'main-merge' as it is (--main-merge updates it)"
+    continue
+  fi
   if [ -n "$id" ]; then
     gh api --method PUT "repos/$repo/rulesets/$id" --input "$file" >/dev/null
     echo "updated ruleset '$name'"

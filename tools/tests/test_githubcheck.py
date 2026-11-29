@@ -362,7 +362,7 @@ class HostTests(unittest.TestCase):
 
     def test_prepare_opens_a_mergeable_pull_request_and_a_tag(self):
         run, _ = self.gh({".permissions.admin": (True, "true"), ".default_branch": (True, "main"),
-                          "rulesets": (True, "main main-merge tags"), "tags/origin/main": (False, "gh: Not Found (HTTP 404)"),
+                          "rulesets": (True, "main\nmain-merge\ntags"), "tags/origin/main": (False, "gh: Not Found (HTTP 404)"),
                           ".object.sha": (True, "a" * 40), "pulls --method POST": (True, "12"),
                           ".mergeable": (True, "true")})
         found = gc.prepare(REPO, "0000000a", run=run, sleep=lambda s: None)
@@ -370,7 +370,8 @@ class HostTests(unittest.TestCase):
                          ("yes", "12", "agentctl-check-0000000a", "PASS", "absent"))
 
     def test_prepare_tells_main_and_tags_alone_from_all_three(self):
-        for active, expected in (("main tags", "base"), ("main main-merge tags", "yes"), ("main main-merge", "no")):
+        for active, expected in (("main\ntags", "base"), ("main\nmain-merge\ntags", "yes"), ("main\nmain-merge", "no"),
+                                 ("main\ntags\nno main-merge", "base")):
             run, _ = self.gh({".permissions.admin": (True, "true"), ".default_branch": (True, "main"),
                               "rulesets": (True, active), ".object.sha": (False, "stop here")})
             self.assertEqual(gc.prepare(REPO, "0000000a", run=run, sleep=lambda s: None)["rulesets"], expected, active)

@@ -1077,7 +1077,7 @@ printf '%s\n' "$*" >> "$GH_LOG"
 case "$*" in
   *.permissions.admin*) echo "${GH_ADMIN:-true}" ;;
   *.default_branch*) echo main ;;
-  *rulesets*) echo "main main-merge tags" ;;
+  *rulesets*) printf '%s\n' ${GH_RULESETS:-main main-merge tags} ;;
   *.object.sha*) echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
   *"pulls --method POST"*) echo 12 ;;
   *.mergeable*) echo "${GH_MERGEABLE:-true}" ;;
@@ -1139,6 +1139,14 @@ class GithubCheckTests(unittest.TestCase):
         # The fake sandbox reports nothing, so every item is missing: a failure.
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("no result", run.stdout)
+
+    def test_without_main_merge_the_sandbox_is_told_base_and_d3_is_skipped(self):
+        run, calls = self.agentctl("github-check", "o/r", AGENT_GITHUB_CHECK_YES="1", GH_RULESETS="main tags")
+        inside = [c for c in calls if "github-check-inside" in c]
+        self.assertEqual(len(inside), 1)
+        self.assertIn("--rulesets base", inside[0])
+        self.assertIn("D3 is skipped", run.stderr)
+        self.assertNotIn("section D is skipped", run.stderr)
 
 
 class GithubCheckUnmergeableTests(GithubCheckTests):
