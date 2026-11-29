@@ -321,10 +321,10 @@ sbx rm --force agent-base
 docker load -i agent-base-v1.tar
 ```
 
-Look at what sbx left in the base before building on it: every template made from it carries the same. Expect placeholders (sbx's `GH_TOKEN` and the harness's login are placeholders in every sandbox) and no real token, key or password, for example in `~/.claude`, `~/.codex`, `~/.config`, `~/.git-credentials`, `~/.npmrc` or `~/.netrc`. If you find one, stop and do not use the base.
+Look at what sbx left in the base before building on it: every template made from it carries the same. Expect placeholders (sbx's `GH_TOKEN` and the harness's login are placeholders in every sandbox) and no real token, key or password, for example in `~/.claude` (its `.credentials.json`), `~/.claude.json`, `~/.docker/config.json`, `~/.gitconfig`, `~/.git-credentials`, `~/.npmrc` or `~/.netrc`. `~/.claude.json` may name the Claude account the sandbox was logged in with; that is not a credential, but it is in every template. If you find one, stop and do not use the base.
 
 ```bash
-docker run --rm --entrypoint sh agent-base:v1 -c 'id; env | sed "s/=.*//" | sort; ls -la ~ ~/.config 2>/dev/null'
+docker run --rm --entrypoint sh agent-base:v1 -c 'id; env | sed "s/=.*//" | sort; ls -laR ~/.claude ~/.docker ~/.config 2>/dev/null; ls -la ~; cat ~/.gitconfig ~/.docker/config.json 2>/dev/null; true'
 ```
 
 A `Dockerfile` in that folder, outside any repository an agent works in, with `USER_FROM_ABOVE` replaced by the user `whoami` printed (if it printed `root`, stop: sbx's images were not seen to run the agent as root) (`nodejs-24` is the package seen in the Docker Hardened Images apt repository the sandbox reaches):

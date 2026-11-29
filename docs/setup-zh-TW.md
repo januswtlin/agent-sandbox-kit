@@ -321,10 +321,10 @@ sbx rm --force agent-base
 docker load -i agent-base-v1.tar
 ```
 
-在以它為基礎之前，先看看 sbx 在裡面留了什麼：由它做出的每個 template 都會帶著同樣的東西。預期只有佔位用的值（sbx 的 `GH_TOKEN` 與 harness 的登入在每個 sandbox 中都是佔位值），沒有真正的 token、金鑰或密碼，例如在 `~/.claude`、`~/.codex`、`~/.config`、`~/.git-credentials`、`~/.npmrc` 或 `~/.netrc` 裡。如果發現了，就停下來，不要使用這個基礎 image。
+在以它為基礎之前，先看看 sbx 在裡面留了什麼：由它做出的每個 template 都會帶著同樣的東西。預期只有佔位用的值（sbx 的 `GH_TOKEN` 與 harness 的登入在每個 sandbox 中都是佔位值），沒有真正的 token、金鑰或密碼，例如在 `~/.claude`（其中的 `.credentials.json`）、`~/.claude.json`、`~/.docker/config.json`、`~/.gitconfig`、`~/.git-credentials`、`~/.npmrc` 或 `~/.netrc` 裡。`~/.claude.json` 可能寫著 sandbox 登入時用的 Claude 帳號；那不是 credential，但它會出現在每個 template 裡。如果發現了，就停下來，不要使用這個基礎 image。
 
 ```bash
-docker run --rm --entrypoint sh agent-base:v1 -c 'id; env | sed "s/=.*//" | sort; ls -la ~ ~/.config 2>/dev/null'
+docker run --rm --entrypoint sh agent-base:v1 -c 'id; env | sed "s/=.*//" | sort; ls -laR ~/.claude ~/.docker ~/.config 2>/dev/null; ls -la ~; cat ~/.gitconfig ~/.docker/config.json 2>/dev/null; true'
 ```
 
 在那個資料夾（不在任何 agent 工作的 repository 裡）放一個 `Dockerfile`，把 `USER_FROM_ABOVE` 換成 `whoami` 印出的使用者（如果印出 `root`，就停下來：沒看過 sbx 的 image 以 root 執行 agent）（`nodejs-24` 是在 sandbox 連得到的 Docker Hardened Images apt repo 中看到的套件）：
