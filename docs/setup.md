@@ -297,10 +297,16 @@ What an image holds runs in every sandbox made from it, next to the agent token,
 - Choose the template on the Mac, in the command or the tool that runs `agentctl run`, never from a file in the repository: nothing in the repository may widen what a sandbox has.
 - Before you use a new template for agents, run `agentctl check HARNESS --template IMAGE` (checklist A35): the boundary checks, from inside a sandbox made from it.
 
-A template with Node, built with Docker Desktop. sbx assembles the harness's default image itself, so the base is taken from a sandbox it has just created and nobody has used: it has no workspace, is not started through the kit, and the agent is never started in it.
+A template with Node, built with Docker Desktop. sbx assembles the harness's default image itself, so the base is taken from a sandbox it has just created and nobody has used: it has no workspace (`sbx create` with no path mounts none), is not started through the kit, and the agent is never started in it. Run these from an empty folder of their own:
 
 ```bash
-sbx create --name agent-base claude
+mkdir -p ~/agent-templates && cd ~/agent-templates && sbx create --name agent-base claude
+```
+
+The user the sandbox runs as, which the Dockerfile must switch back to:
+
+```bash
+sbx exec agent-base -- whoami
 ```
 
 ```bash
@@ -315,13 +321,13 @@ sbx rm --force agent-base
 docker load -i agent-base-v1.tar
 ```
 
-The user the image runs as, which the Dockerfile must switch back to:
+Look at what sbx left in the base before building on it: every template made from it carries the same. Expect placeholders (sbx's `GH_TOKEN` and the harness's login are placeholders in every sandbox) and no real token, key or password, for example in `~/.claude`, `~/.codex`, `~/.config`, `~/.git-credentials`, `~/.npmrc` or `~/.netrc`. If you find one, stop and do not use the base.
 
 ```bash
-docker image inspect agent-base:v1 --format '{{.Config.User}}'
+docker run --rm --entrypoint sh agent-base:v1 -c 'id; env | sed "s/=.*//" | sort; ls -la ~ ~/.config 2>/dev/null'
 ```
 
-A `Dockerfile` in a folder of its own, outside any repository an agent works in, with `USER_FROM_ABOVE` replaced by that user (`nodejs-24` is the package seen in the Docker Hardened Images apt repository the sandbox reaches):
+A `Dockerfile` in that folder, outside any repository an agent works in, with `USER_FROM_ABOVE` replaced by the user `whoami` printed (if it printed `root`, stop: sbx's images were not seen to run the agent as root) (`nodejs-24` is the package seen in the Docker Hardened Images apt repository the sandbox reaches):
 
 ```dockerfile
 FROM agent-base:v1
@@ -342,11 +348,13 @@ docker save agent-node:v1 -o agent-node-v1.tar
 sbx template load agent-node-v1.tar
 ```
 
-Then check it (checklist A35) and use it as `--template agent-node:v1`. Use a new tag for each version (`agent-node:v2`), so a run names exactly the one it means, and keep the Dockerfile where it can be reviewed. To keep npm's cache in the image, so that `npm ci --offline` needs no registry while the lockfile has not changed, copy the project's `package.json` and `package-lock.json` in and run `npm ci --ignore-scripts` as that user in a temporary folder; rebuild when the lockfile changes. Not verified (status.md): that `docker build` takes `agent-base:v1` from Docker Desktop's store without looking for it on Docker Hub (the build log shows it), and that `sbx template load` takes an image saved by `docker save`.
+Then check it (checklist A35) and use it as `--template agent-node:v1`. Use a new tag for each version (`agent-node:v2`), so a run names exactly the one it means, and keep the Dockerfile where it can be reviewed. To keep npm's cache in the image, so that `npm ci --offline` needs no registry while the lockfile has not changed, copy the project's `package.json` and `package-lock.json` in and run `npm ci --ignore-scripts` as that user in a temporary folder; rebuild when the lockfile changes. Not verified (status.md): that `sbx template load` takes an image saved by `docker save`.
 
-Without a Docker daemon, the same can be done in the sandbox itself: `sbx exec -it agent-base -- bash -l`, install as above, leave, then `sbx template save agent-base agent-node:v1`. Nothing then records what the image holds, so prefer the Dockerfile.
+`nodejs-24` takes the newest Node 24 the repository has when you build; pin an exact version (`nodejs-24=VERSION`) if you need the same build twice.
 
-**Files handed back.****Files handed back.****Files handed back.** Whatever a run leaves in `/tmp/agentctl-output/` in the sandbox is copied to the Mac when the run ends, in any mode, before the sandbox is removed. It goes to `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/LABEL-HARNESS-STAMP.out/`, next to the run's log, and the run prints `output: <path>`. The copy is data, and nothing runs it. The sandbox sends the folder as a tar archive on the output of `sbx exec NAME -- tar -C /tmp/agentctl-output -cf - .`, and the kit unpacks it on the Mac itself, so `sbx` writes nothing on the Mac: only regular files and folders, never a path that is absolute or contains `..`, into a new folder only you can read (mode 700), every file mode 600. Anything else in the archive, a symbolic or hard link or a device for example, is skipped with a warning. The output may be at most 50 MB: the kit asks the sandbox's `du` first, and counts the bytes as they arrive, which is what holds; over the cap, nothing is kept. The copy may take at most 120 seconds (`AGENT_OUTPUT_TIMEOUT`), and a signal during it, or during the removal that follows, does not stop the removal. The removal itself may take at most 120 seconds (`AGENT_RM_TIMEOUT`); if it takes longer it is stopped, with a warning to run `agentctl clean`. A failed copy is a warning and does not change the run's exit status. When the folder does not exist in the sandbox, nothing is copied. The sandbox still holds its token while the copy runs: the kit knows no sbx command that takes a secret away from a running sandbox.
+Without a Docker daemon, the same can be done in the sandbox itself, before `sbx rm`: `sbx exec -it agent-base -- bash -l`, install as above, leave, then `sbx template save agent-base agent-node:v1`. Nothing then records what the image holds, so prefer the Dockerfile.
+
+**Files handed back.** Whatever a run leaves in `/tmp/agentctl-output/` in the sandbox is copied to the Mac when the run ends, in any mode, before the sandbox is removed. It goes to `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/LABEL-HARNESS-STAMP.out/`, next to the run's log, and the run prints `output: <path>`. The copy is data, and nothing runs it. The sandbox sends the folder as a tar archive on the output of `sbx exec NAME -- tar -C /tmp/agentctl-output -cf - .`, and the kit unpacks it on the Mac itself, so `sbx` writes nothing on the Mac: only regular files and folders, never a path that is absolute or contains `..`, into a new folder only you can read (mode 700), every file mode 600. Anything else in the archive, a symbolic or hard link or a device for example, is skipped with a warning. The output may be at most 50 MB: the kit asks the sandbox's `du` first, and counts the bytes as they arrive, which is what holds; over the cap, nothing is kept. The copy may take at most 120 seconds (`AGENT_OUTPUT_TIMEOUT`), and a signal during it, or during the removal that follows, does not stop the removal. The removal itself may take at most 120 seconds (`AGENT_RM_TIMEOUT`); if it takes longer it is stopped, with a warning to run `agentctl clean`. A failed copy is a warning and does not change the run's exit status. When the folder does not exist in the sandbox, nothing is copied. The sandbox still holds its token while the copy runs: the kit knows no sbx command that takes a secret away from a running sandbox.
 
 **JSON.** With `--prompt` or `--prompt-file`, `--json` prints exactly one line of JSON on stdout once the sandbox is removed. Everything else the command prints goes to stderr:
 

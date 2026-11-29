@@ -297,10 +297,16 @@ image 裡的東西會在每個由它建立的 sandbox 中、在 agent token 旁�
 - 在 Mac 上選擇 template，寫在執行 `agentctl run` 的指令或工具裡，絕不從 repository 裡的檔案讀取：repository 裡的任何東西都不能放寬 sandbox 擁有的東西。
 - 在讓 agent 使用新的 template 之前，先執行 `agentctl check HARNESS --template IMAGE`（檢查清單 A35）：在由它建立的 sandbox 裡，從內部執行邊界檢查。
 
-一個含有 Node 的 template，用 Docker Desktop 建置。harness 的預設 image 是 sbx 自己組出來的，所以基礎 image 取自一個 sbx 剛建立、沒有人用過的 sandbox：它沒有 workspace，不是透過 kit 啟動的，也從未在裡面啟動 agent。
+一個含有 Node 的 template，用 Docker Desktop 建置。harness 的預設 image 是 sbx 自己組出來的，所以基礎 image 取自一個 sbx 剛建立、沒有人用過的 sandbox：它沒有 workspace（不給路徑的 `sbx create` 不掛載任何 workspace），不是透過 kit 啟動的，也從未在裡面啟動 agent。在一個專用的空資料夾裡執行：
 
 ```bash
-sbx create --name agent-base claude
+mkdir -p ~/agent-templates && cd ~/agent-templates && sbx create --name agent-base claude
+```
+
+sandbox 執行時所用的使用者，Dockerfile 最後必須切回這個使用者：
+
+```bash
+sbx exec agent-base -- whoami
 ```
 
 ```bash
@@ -315,13 +321,13 @@ sbx rm --force agent-base
 docker load -i agent-base-v1.tar
 ```
 
-image 執行時所用的使用者，Dockerfile 最後必須切回這個使用者：
+在以它為基礎之前，先看看 sbx 在裡面留了什麼：由它做出的每個 template 都會帶著同樣的東西。預期只有佔位用的值（sbx 的 `GH_TOKEN` 與 harness 的登入在每個 sandbox 中都是佔位值），沒有真正的 token、金鑰或密碼，例如在 `~/.claude`、`~/.codex`、`~/.config`、`~/.git-credentials`、`~/.npmrc` 或 `~/.netrc` 裡。如果發現了，就停下來，不要使用這個基礎 image。
 
 ```bash
-docker image inspect agent-base:v1 --format '{{.Config.User}}'
+docker run --rm --entrypoint sh agent-base:v1 -c 'id; env | sed "s/=.*//" | sort; ls -la ~ ~/.config 2>/dev/null'
 ```
 
-在一個獨立的資料夾（不在任何 agent 工作的 repository 裡）放一個 `Dockerfile`，把 `USER_FROM_ABOVE` 換成上面查到的使用者（`nodejs-24` 是在 sandbox 連得到的 Docker Hardened Images apt repo 中看到的套件）：
+在那個資料夾（不在任何 agent 工作的 repository 裡）放一個 `Dockerfile`，把 `USER_FROM_ABOVE` 換成 `whoami` 印出的使用者（如果印出 `root`，就停下來：沒看過 sbx 的 image 以 root 執行 agent）（`nodejs-24` 是在 sandbox 連得到的 Docker Hardened Images apt repo 中看到的套件）：
 
 ```dockerfile
 FROM agent-base:v1
@@ -342,11 +348,13 @@ docker save agent-node:v1 -o agent-node-v1.tar
 sbx template load agent-node-v1.tar
 ```
 
-接著檢查它（檢查清單 A35），以 `--template agent-node:v1` 使用。每個版本用新的 tag（`agent-node:v2`），讓一次執行指名的正好是它要的那一個，並把 Dockerfile 放在可以被審查的地方。如果要把 npm 的 cache 放進 image，讓 lockfile 沒變時 `npm ci --offline` 不需要 registry，就把專案的 `package.json` 與 `package-lock.json` 複製進去，以那個使用者在暫存資料夾執行 `npm ci --ignore-scripts`；lockfile 改變時重新建置。尚未驗證（見 status.md）：`docker build` 是否從 Docker Desktop 的 store 取用 `agent-base:v1`，而不去 Docker Hub 找（build log 會顯示）；以及 `sbx template load` 是否接受 `docker save` 存出的 image。
+接著檢查它（檢查清單 A35），以 `--template agent-node:v1` 使用。每個版本用新的 tag（`agent-node:v2`），讓一次執行指名的正好是它要的那一個，並把 Dockerfile 放在可以被審查的地方。如果要把 npm 的 cache 放進 image，讓 lockfile 沒變時 `npm ci --offline` 不需要 registry，就把專案的 `package.json` 與 `package-lock.json` 複製進去，以那個使用者在暫存資料夾執行 `npm ci --ignore-scripts`；lockfile 改變時重新建置。尚未驗證（見 status.md）：`sbx template load` 是否接受 `docker save` 存出的 image。
 
-沒有 Docker daemon 時，也可以直接在 sandbox 裡做：`sbx exec -it agent-base -- bash -l`，照上面安裝，離開後執行 `sbx template save agent-base agent-node:v1`。這樣就沒有任何東西記錄 image 裡有什麼，所以優先用 Dockerfile。
+`nodejs-24` 會安裝建置當下 repo 裡最新的 Node 24；如果需要兩次建出一樣的東西，就鎖定確切版本（`nodejs-24=VERSION`）。
 
-**交回的檔案。****交回的檔案。****交回的檔案。** 執行留在 sandbox 中 `/tmp/agentctl-output/` 的東西，會在執行結束時（任何模式）、sandbox 被移除之前複製到 Mac。目的地是 `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/LABEL-HARNESS-STAMP.out/`，就在這次執行的 log 旁邊，執行會印出 `output: <path>`。複製過來的只是資料，不會有任何東西執行它。sandbox 透過 `sbx exec NAME -- tar -C /tmp/agentctl-output -cf - .` 的輸出，把資料夾以 tar archive 送出，由 kit 自己在 Mac 上解開，所以 `sbx` 不會在 Mac 上寫入任何東西：只接受一般檔案和資料夾，絕不接受絕對路徑或含有 `..` 的路徑，放進一個只有你能讀取的新資料夾（mode 700），每個檔案都是 mode 600。archive 裡的其他東西（例如 symbolic link、hard link 或 device）會被略過並發出警告。輸出最多 50 MB：kit 先問 sandbox 的 `du`，再在資料送達時計算 byte 數，真正把關的是後者；超過上限時什麼都不保留。複製最多花 120 秒（`AGENT_OUTPUT_TIMEOUT`），複製期間或之後移除 sandbox 期間收到的 signal，都不會中斷移除。移除本身最多花 120 秒（`AGENT_RM_TIMEOUT`）；超過時會被停止，並警告你執行 `agentctl clean`。複製失敗只是警告，不會改變執行的結束狀態。sandbox 中沒有這個資料夾時，不會複製任何東西。複製期間 sandbox 仍持有它的 token：kit 不知道有哪個 sbx 指令能從執行中的 sandbox 收回 secret。
+沒有 Docker daemon 時，也可以在 `sbx rm` 之前直接在 sandbox 裡做：`sbx exec -it agent-base -- bash -l`，照上面安裝，離開後執行 `sbx template save agent-base agent-node:v1`。這樣就沒有任何東西記錄 image 裡有什麼，所以優先用 Dockerfile。
+
+**交回的檔案。** 執行留在 sandbox 中 `/tmp/agentctl-output/` 的東西，會在執行結束時（任何模式）、sandbox 被移除之前複製到 Mac。目的地是 `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/LABEL-HARNESS-STAMP.out/`，就在這次執行的 log 旁邊，執行會印出 `output: <path>`。複製過來的只是資料，不會有任何東西執行它。sandbox 透過 `sbx exec NAME -- tar -C /tmp/agentctl-output -cf - .` 的輸出，把資料夾以 tar archive 送出，由 kit 自己在 Mac 上解開，所以 `sbx` 不會在 Mac 上寫入任何東西：只接受一般檔案和資料夾，絕不接受絕對路徑或含有 `..` 的路徑，放進一個只有你能讀取的新資料夾（mode 700），每個檔案都是 mode 600。archive 裡的其他東西（例如 symbolic link、hard link 或 device）會被略過並發出警告。輸出最多 50 MB：kit 先問 sandbox 的 `du`，再在資料送達時計算 byte 數，真正把關的是後者；超過上限時什麼都不保留。複製最多花 120 秒（`AGENT_OUTPUT_TIMEOUT`），複製期間或之後移除 sandbox 期間收到的 signal，都不會中斷移除。移除本身最多花 120 秒（`AGENT_RM_TIMEOUT`）；超過時會被停止，並警告你執行 `agentctl clean`。複製失敗只是警告，不會改變執行的結束狀態。sandbox 中沒有這個資料夾時，不會複製任何東西。複製期間 sandbox 仍持有它的 token：kit 不知道有哪個 sbx 指令能從執行中的 sandbox 收回 secret。
 
 **JSON。** 搭配 `--prompt` 或 `--prompt-file` 時，`--json` 會在 sandbox 移除之後，在 stdout 印出剛好一行 JSON。指令印出的其他東西都到 stderr：
 

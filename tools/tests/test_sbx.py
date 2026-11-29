@@ -691,6 +691,11 @@ class RunOptionTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("--template agent-node:v1 --pull never codex .", self.create_call(calls))
         self.log.unlink(missing_ok=True)
+        pinned = "docker.io/acme/n@" + self.DIGEST
+        run, calls = self.agentctl("check", "--template", pinned)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(f"--template {pinned} claude .", self.create_call(calls))
+        self.log.unlink(missing_ok=True)
         run, calls = self.agentctl("check", "--template", "docker.io/acme/n:v1")
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("pinned by digest", run.stderr)
