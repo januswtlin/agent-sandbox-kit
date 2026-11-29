@@ -47,10 +47,11 @@ Harnesses:
 - The settings in `sandbox/codex-config.example.toml`.
 - Ollama: whether `localhost:11434` is the address a sandbox must use (it may be `host.docker.internal:11434`), and that the per-sandbox rule opens only that port.
 
-Templates (`--template`, checklist A35). Seen on the Mac (November 2026): `sbx create --help` lists `-t, --template` ("Container image to use for the sandbox (default: agent-specific image)") and `--pull` (always, missing or never; "default: never for saved local snapshots, missing for v3 kit compositions, otherwise always"); `sbx template ls` prints the columns `REPOSITORY TAG IMAGE ID FLAVOR CREATED`, with the repository in full (`docker.io/library/sandbox-kit-assembled`); the default Claude Code image is assembled by sbx itself; the Mac had a docker client and no daemon. Not yet run; the kit's tests use a stand-in for sbx:
+Templates (`--template`, checklist A35). Seen on the Mac (November 2026): `sbx create --help` lists `-t, --template` ("Container image to use for the sandbox (default: agent-specific image)") and `--pull` (always, missing or never; "default: never for saved local snapshots, missing for v3 kit compositions, otherwise always"); `sbx template ls` prints the columns `REPOSITORY TAG IMAGE ID FLAVOR CREATED`, with the repository in full (`docker.io/library/sandbox-kit-assembled`); the default Claude Code image is assembled by sbx itself. `sbx template save --help` says to use `--pull never` with a saved template, and offers `--output` to export it as a tar file. Docker Desktop 4.100.1 is installed. Not yet run; the kit's tests use a stand-in for sbx:
 
 - That `sbx create --clone` takes `--template` with `--pull never` for a template saved with `sbx template save`, and refuses one it does not have rather than pulling it.
 - That it takes an `IMAGE@sha256:...` reference from a registry.
+- The recipe in setup.md: that `docker load` takes the tar of `sbx template save --output`, that `docker build` uses that base from Docker Desktop's store without looking for it on Docker Hub, and that `sbx template load` takes the image `docker save` writes.
 - That every `doctor --inside` check passes in a sandbox made from a template made as setup.md describes.
 
 `agentctl run --no-token`, seen working (section 1), has parts not yet seen:
