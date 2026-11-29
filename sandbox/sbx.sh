@@ -213,41 +213,42 @@ probe_all() {  # probe_all NAME SPEC... -> "INDEX<TAB>RESULT" per SPEC; RESULT: 
     i=0; for s; do i=$((i + 1)); [ -s "$d/$i" ] && printf "%s\t%s\n" "$i" "$(cat "$d/$i")"; done
     rm -rf "$d"' agentctl-probe "$@" 2>/dev/null || true
 }
-github_probe() {  # github_probe NAME -> "KEY<TAB>RESULT" for bare, GH_TOKEN and GITHUB_TOKEN
-  # From a login shell in the sandbox, so it sees the environment the agent gets:
-  # api.github.com/user through the proxy, once with no Authorization header and once
-  # with each of GH_TOKEN and GITHUB_TOKEN that is set. RESULT is the HTTP code (000
-  # when nothing answered), "unset" for a variable that is not set, or NOCURL. The
-  # header goes to curl on its standard input, so no token is on a command line,
-  # and only the code is printed, never a token.
-  # shellcheck disable=SC2016  # expanded by the shell inside the sandbox
-  sbx exec "$1" -- sh -lc '
-    if ! command -v curl >/dev/null 2>&1; then printf "bare\tNOCURL\n"; exit 0; fi
-    code() { c="$(curl -sS -o /dev/null -m 10 -w "%{http_code}" "$@" https://api.github.com/user 2>/dev/null)" || c=000; printf "%s" "${c:-000}"; }
-    with() { if [ -z "$2" ]; then printf "%s\tunset\n" "$1"; else printf "%s\t%s\n" "$1" "$(printf "Authorization: Bearer %s\n" "$2" | code -H @-)"; fi; }
-    printf "bare\t%s\n" "$(code)"
-    with GH_TOKEN "${GH_TOKEN:-}"
-    with GITHUB_TOKEN "${GITHUB_TOKEN:-}"' agentctl-ghprobe 2>/dev/null || true
-}
 verify_no_github_credential() {  # verify_no_github_credential NAME
-  # Only 401 from GitHub shows there is no credential: 2xx means one is behind the
-  # request, and anything else (no answer, 5xx, 403...) shows nothing either way.
-  local line key value bare="" gh="" ghs="" what
+  # sandbox/github-probe.sh, run from a login shell in the sandbox (sbx exec), asks
+  # the GitHub API and git over https whether a credential is behind a request with
+  # no Authorization header and with each of GH_TOKEN and GITHUB_TOKEN that is set.
+  # It sees the environment of `sbx exec`; that the agent's own process (`sbx run`)
+  # gets the same is not verified (checklist A32).
+  # Only 401 shows there is no credential, for the API and for git alike: GitHub
+  # answers 401 to a git-receive-pack request without a credential or with a bad one,
+  # for a public repository as for a private one (GitHub's behaviour as known, not
+  # yet seen from a sandbox). 2xx means a credential is behind the request. Anything
+  # else shows nothing either way and also stops the run: no answer, 5xx, and 403,
+  # which a valid credential without push rights would get from git, and which an
+  # App installation token is expected to get from GET /user ("Resource not
+  # accessible by integration"; from memory, not verified). Failing closed there is
+  # the point: a working token must never pass for no token.
+  local keys=(api-bare git-bare api-GH_TOKEN git-GH_TOKEN api-GITHUB_TOKEN git-GITHUB_TOKEN)
+  local results=() line key value i tools="" what
   while IFS= read -r line; do
     key="${line%%$'\t'*}"; value="${line#*$'\t'}"
-    case "$key" in
-      bare) [ -z "$bare" ] || die "the GitHub probe of sandbox $1 answered twice; not starting."; bare="$value" ;;
-      GH_TOKEN) [ -z "$gh" ] || die "the GitHub probe of sandbox $1 answered twice; not starting."; gh="$value" ;;
-      GITHUB_TOKEN) [ -z "$ghs" ] || die "the GitHub probe of sandbox $1 answered twice; not starting."; ghs="$value" ;;
-    esac
-  done < <(github_probe "$1")
-  for what in "bare:$bare" "GH_TOKEN:$gh" "GITHUB_TOKEN:$ghs"; do
-    key="${what%%:*}"; value="${what#*:}"
+    [ "$key" = tools ] && { tools="$value"; continue; }
+    for i in "${!keys[@]}"; do
+      [ "$key" = "${keys[$i]}" ] || continue
+      [ -z "${results[i]:-}" ] || die "the GitHub probe of sandbox $1 answered twice; not starting."
+      results[i]="$value"
+    done
+  done < <(sbx exec "$1" -- sh -lc "$(cat "$here/github-probe.sh")" agentctl-ghprobe "$full" 2>/dev/null || true)
+  [ -z "$tools" ] || die "cannot confirm that sandbox $1 has no GitHub credential: $tools in the sandbox."
+  for i in "${!keys[@]}"; do
+    key="${keys[$i]}"; value="${results[i]:-}"
+    case "${key%%-*}" in api) what="api.github.com/user" ;; *) what="git over https to github.com/$full" ;; esac
     case "$key:$value" in
-      GH_TOKEN:unset|GITHUB_TOKEN:unset|*:401) ;;
-      bare:2??) die "sandbox $1 was started without a token, but GitHub accepts a request from it that carries no credential: the proxy adds one on its own. Look for a github secret set for every sandbox: sbx secret ls" ;;
-      *:2??) die "sandbox $1 was started without a token, but GitHub accepts its $key: a GitHub credential is behind it. Look for a github secret set for every sandbox: sbx secret ls" ;;
-      *) die "cannot confirm that sandbox $1 has no GitHub credential: api.github.com/user answered ${value:-nothing} (${key/bare/no Authorization header}), not 401." ;;
+      *-GH_TOKEN:unset|*-GITHUB_TOKEN:unset|*:401) ;;
+      *-bare:2??) die "sandbox $1 was started without a token, but GitHub accepts a request from it that carries no credential ($what): the proxy adds one on its own. Look for a github secret set for every sandbox: sbx secret ls" ;;
+      *:2??) die "sandbox $1 was started without a token, but GitHub accepts its ${key#*-} ($what): a GitHub credential is behind it. Look for a github secret set for every sandbox: sbx secret ls" ;;
+      *-bare:*) die "cannot confirm that sandbox $1 has no GitHub credential: $what answered ${value:-nothing} with no Authorization header, not 401." ;;
+      *) die "cannot confirm that sandbox $1 has no GitHub credential: $what answered ${value:-nothing} with its ${key#*-}, not 401." ;;
     esac
   done
 }

@@ -1,3 +1,4 @@
+import base64
 import os
 import shutil
 import signal
@@ -17,8 +18,9 @@ ROOT = Path(__file__).resolve().parents[2]
 # SBX_OUTPUT: a host folder that stands for the sandbox's /tmp/agentctl-output/ (SBX_OUTPUT_FAIL=1:
 # its tar fails; SBX_OUTPUT_HANG=N: its tar hangs N s; SBX_OUTPUT_TAR: a file sent in its place;
 # SBX_DU: what du says); SBX_ENV_TOKEN: a GH_TOKEN the sandbox's environment shows, and
-# the GitHub probe answers SBX_GH_PROBE (default 401) for it and SBX_GH_BARE (default 401)
-# for the request with no Authorization header (SBX_GH_SILENT=1: the probe prints nothing);
+# the GitHub probe answers SBX_GH_PROBE / SBX_GH_GIT (API / git, default 401) for it and
+# SBX_GH_BARE / SBX_GH_GIT_BARE for the requests with no Authorization header
+# (SBX_GH_SILENT=1: the probe prints nothing; SBX_GH_TOOLS: it reports a missing tool);
 # SBX_SECRETS: what `secret ls` prints; SBX_SLOW_RUN=N: `run` takes N s; SBX_RM_HANG=N: `rm` hangs N s.
 FAKE_SBX = r"""#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$SBX_LOG"
@@ -63,11 +65,14 @@ fi
 if [ "$1" = exec ] && [ "$3" = -- ] && [ "$4" = test ] && [ "${6:-}" = /tmp/agentctl-output ]; then
   [ -n "${SBX_OUTPUT:-}" ]; exit $?
 fi
-if [ "$1" = exec ] && [ "${*: -1}" = agentctl-ghprobe ]; then
+if [ "$1" = exec ] && [ "${7:-}" = agentctl-ghprobe ]; then
   [ -n "${SBX_GH_SILENT:-}" ] && exit 1
-  printf 'bare\t%s\n' "${SBX_GH_BARE:-401}"
-  if [ -n "${SBX_ENV_TOKEN:-}" ]; then printf 'GH_TOKEN\t%s\n' "${SBX_GH_PROBE:-401}"; else printf 'GH_TOKEN\tunset\n'; fi
-  printf 'GITHUB_TOKEN\tunset\n'; exit 0
+  [ -n "${SBX_GH_TOOLS:-}" ] && { printf 'tools\t%s\n' "$SBX_GH_TOOLS"; exit 0; }
+  printf 'api-bare\t%s\ngit-bare\t%s\n' "${SBX_GH_BARE:-401}" "${SBX_GH_GIT_BARE:-401}"
+  if [ -n "${SBX_ENV_TOKEN:-}" ]; then
+    printf 'api-GH_TOKEN\t%s\ngit-GH_TOKEN\t%s\n' "${SBX_GH_PROBE:-401}" "${SBX_GH_GIT:-401}"
+  else printf 'api-GH_TOKEN\tunset\ngit-GH_TOKEN\tunset\n'; fi
+  printf 'api-GITHUB_TOKEN\tunset\ngit-GITHUB_TOKEN\tunset\n'; exit 0
 fi
 case "$1" in
   ls) [ "${SBX_FAIL:-}" = ls ] && exit 1; [ -n "${SBX_LIST:-}" ] && printf '%s\n' $SBX_LIST; exit 0 ;;
@@ -554,7 +559,7 @@ class RunOptionTests(unittest.TestCase):
         log = Path(run.stdout.split("log: ")[1].split()[0])
         self.assertIn("token=none", log.read_text())
         self.assertTrue(any(c.startswith(f"exec {self.name(calls)} -- sh -lc ") for c in calls))
-        self.assertTrue(any(c.endswith(" agentctl-ghprobe") for c in calls))    # the GitHub probe
+        self.assertTrue(any(c.endswith(" agentctl-ghprobe o/r") for c in calls))    # the GitHub probe, for the repository
         self.assertEqual(self.verbs(calls)[-1], "rm")
 
     def test_with_a_token_the_start_line_says_so(self):
@@ -580,7 +585,9 @@ class RunOptionTests(unittest.TestCase):
 
     def test_no_token_stops_when_it_cannot_confirm_there_is_no_credential(self):
         for env in ({"SBX_ENV_TOKEN": "p", "SBX_GH_PROBE": "000"}, {"SBX_ENV_TOKEN": "p", "SBX_GH_PROBE": "503"},
-                    {"SBX_GH_BARE": "000"}, {"SBX_GH_BARE": "NOCURL"}, {"SBX_ENV_TOKEN": "p", "SBX_GH_SILENT": "1"}):
+                    {"SBX_ENV_TOKEN": "p", "SBX_GH_PROBE": "403"}, {"SBX_ENV_TOKEN": "p", "SBX_GH_GIT": "403"},
+                    {"SBX_GH_BARE": "000"}, {"SBX_GH_GIT_BARE": "302"}, {"SBX_GH_TOOLS": "curl older than 7.55"},
+                    {"SBX_ENV_TOKEN": "p", "SBX_GH_SILENT": "1"}):
             with self.subTest(env=env):
                 self.log.unlink(missing_ok=True)
                 run, calls = self.agentctl("run", "--no-token", "--prompt", "x", **env)
@@ -590,11 +597,20 @@ class RunOptionTests(unittest.TestCase):
                 self.assertEqual(self.verbs(calls)[-1], "rm")
 
     def test_no_token_stops_when_a_request_without_a_token_is_accepted(self):
-        run, calls = self.agentctl("run", "--no-token", "--prompt", "x", SBX_ENV_TOKEN="p", SBX_GH_BARE="200")
+        for env in ({"SBX_GH_BARE": "200"}, {"SBX_GH_GIT_BARE": "200"}):
+            with self.subTest(env=env):
+                self.log.unlink(missing_ok=True)
+                run, calls = self.agentctl("run", "--no-token", "--prompt", "x", SBX_ENV_TOKEN="p", **env)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("the proxy adds one on its own", run.stderr)
+                self.assertNotIn("run", self.verbs(calls))
+                self.assertEqual(self.verbs(calls)[-1], "rm")
+
+    def test_no_token_stops_when_git_accepts_the_sandboxs_token(self):
+        run, calls = self.agentctl("run", "--no-token", "--prompt", "x", SBX_ENV_TOKEN="p", SBX_GH_GIT="200")
         self.assertNotEqual(run.returncode, 0)
-        self.assertIn("the proxy adds one on its own", run.stderr)
+        self.assertIn("accepts its GH_TOKEN (git over https to github.com/o/r)", run.stderr)
         self.assertNotIn("run", self.verbs(calls))
-        self.assertEqual(self.verbs(calls)[-1], "rm")
 
     def test_check_keeps_the_token(self):
         run, calls = self.agentctl("check")
@@ -909,6 +925,92 @@ class RunOptionTests(unittest.TestCase):
         self.assertEqual(create.count("--static-mcp"), 2)
         self.assertIn("--static-mcp a1 --static-mcp b2 claude", create)
 
+
+
+# Stands for curl inside the sandbox: records each call's arguments (one per line, a
+# "--" line after each call) and standard input, and answers with the HTTP code that
+# STUB_API / STUB_GIT give for a request with an Authorization header and STUB_API_BARE
+# / STUB_GIT_BARE for one without (default 401). STUB_VERSION: what --version says.
+STUB_CURL = r"""#!/bin/sh
+printf '%s\n' "$@" -- >> "$STUB_DIR/argv"
+for a; do [ "$a" = --version ] && { printf 'curl %s (x86_64-pc-linux-gnu)\n' "${STUB_VERSION:-8.5.0}"; exit 0; }; done
+input="$(cat)"; printf '%s\n--\n' "$input" >> "$STUB_DIR/stdin"
+url=""; for a; do url="$a"; done
+case "$url" in *info/refs*) kind=GIT ;; *) kind=API ;; esac
+case "$input" in Authorization:*) ;; *) kind="${kind}_BARE" ;; esac
+eval "printf '%s' \"\${STUB_$kind:-401}\""
+"""
+
+
+class GithubProbeScriptTests(unittest.TestCase):
+    """sandbox/github-probe.sh itself, with a stub curl: what it asks and what it reveals."""
+
+    TOKEN = "ghs_" + "Z" * 36
+    OTHER = "github_pat_" + "Y" * 30
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        (self.tmp / "curl").write_text(STUB_CURL)
+        (self.tmp / "curl").chmod(0o755)
+
+    def probe(self, **env):
+        base = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
+        run = subprocess.run(["sh", "-c", (ROOT / "sandbox/github-probe.sh").read_text(), "agentctl-ghprobe", "o/r"],
+                             env=dict(base, PATH=f"{self.tmp}:{os.environ['PATH']}", STUB_DIR=str(self.tmp), **env),
+                             stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        result = dict(line.split("\t", 1) for line in run.stdout.splitlines())
+        argv = (self.tmp / "argv").read_text() if (self.tmp / "argv").exists() else ""
+        stdin = (self.tmp / "stdin").read_text() if (self.tmp / "stdin").exists() else ""
+        return run, result, argv, stdin
+
+    def calls(self, argv):
+        return [c.strip("\n").split("\n") for c in argv.split("--\n") if c.strip()]
+
+    def test_with_both_variables_set_each_is_asked_of_the_api_and_of_git_and_never_shown(self):
+        run, result, argv, stdin = self.probe(GH_TOKEN=self.TOKEN, GITHUB_TOKEN=self.OTHER)
+        self.assertEqual(result, {k: "401" for k in ("api-bare", "git-bare", "api-GH_TOKEN", "git-GH_TOKEN",
+                                                     "api-GITHUB_TOKEN", "git-GITHUB_TOKEN")})
+        for secret in (self.TOKEN, self.OTHER):
+            basic = base64.b64encode(f"x-access-token:{secret}".encode()).decode()
+            self.assertNotIn(secret, argv + run.stdout + run.stderr)
+            self.assertNotIn(basic, argv + run.stdout + run.stderr)
+            self.assertIn(f"Authorization: Bearer {secret}\n", stdin)
+            self.assertIn(f"Authorization: Basic {basic}\n", stdin)
+
+    def test_every_curl_call_starts_with_q_and_git_asks_for_receive_pack_of_the_repository(self):
+        _, _, argv, _ = self.probe(GH_TOKEN=self.TOKEN)
+        calls = self.calls(argv)
+        self.assertTrue(calls)
+        for call in calls:
+            self.assertEqual(call[0], "-q", call)
+        urls = [c[-1] for c in calls if "--version" not in c]
+        git = "https://github.com/o/r.git/info/refs?service=git-receive-pack"
+        self.assertEqual(sorted(urls), sorted(["https://api.github.com/user"] * 2 + [git] * 2))
+        self.assertEqual(sum("@-" in c for c in calls), 2)    # the token requests, and only they, read stdin
+
+    def test_unset_variables_are_reported_not_asked(self):
+        _, result, argv, _ = self.probe()
+        self.assertEqual(result["api-GH_TOKEN"], "unset")
+        self.assertEqual(result["git-GITHUB_TOKEN"], "unset")
+        self.assertEqual(len([c for c in self.calls(argv) if "--version" not in c]), 2)
+
+    def test_the_answers_are_reported_as_given(self):
+        _, result, _, _ = self.probe(GITHUB_TOKEN=self.OTHER, STUB_API="200", STUB_GIT="403", STUB_GIT_BARE="000")
+        self.assertEqual((result["api-GITHUB_TOKEN"], result["git-GITHUB_TOKEN"], result["git-bare"]),
+                         ("200", "403", "000"))
+
+    def test_a_curl_older_than_7_55_is_reported_and_nothing_is_asked(self):
+        for version, refused in (("7.54.1", True), ("7.55.0", False), ("6.99.0", True), ("8.0.1", False)):
+            with self.subTest(version=version):
+                (self.tmp / "argv").unlink(missing_ok=True)
+                _, result, argv, _ = self.probe(GH_TOKEN=self.TOKEN, STUB_VERSION=version)
+                if refused:
+                    self.assertEqual(list(result), ["tools"])
+                    self.assertEqual(len(self.calls(argv)), 1)    # only --version
+                else:
+                    self.assertNotIn("tools", result)
 
 
 class CheckTests(unittest.TestCase):

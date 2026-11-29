@@ -1,6 +1,6 @@
 .PHONY: lint test
 
-SHELL_SCRIPTS = install.sh libexec/agentctl bin/agentctl sandbox/sbx.sh github/apply-rulesets.sh
+SHELL_SCRIPTS = install.sh libexec/agentctl bin/agentctl sandbox/sbx.sh sandbox/github-probe.sh github/apply-rulesets.sh
 
 lint:
 	@python3 -m compileall -q tools >/dev/null

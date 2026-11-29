@@ -49,7 +49,7 @@ Harness：
 `agentctl run` 的選項，在上述執行之後才加入，還沒在 Mac 上看過：
 
 - `--prompt-file FILE`。
-- `--no-token`：在 sandbox 內呼叫 GitHub 的檢查，對不帶 token 的 request，以及對 `GH_TOKEN` 和 `GITHUB_TOKEN` 中每個有值的變數，只接受 HTTP 401；以及 `sbx secret ls` 的格式；kit 讀取它，以便在有 `github` secret 對所有 sandbox 生效時拒絕 `--no-token`（A32）。
+- `--no-token`：在 sandbox 內呼叫 GitHub 的檢查，包括 API（`/user`）和走 https 的 git（這次執行的 repo 的 `git-receive-pack`），對不帶 token 的 request，以及對 `GH_TOKEN` 和 `GITHUB_TOKEN` 中每個有值的變數，只接受 HTTP 401。git 在沒有 credential 時回應 401（public repo 也一樣），是目前所知 GitHub 的行為，還沒有從 sandbox 裡看過。App 的 installation token 對 `/user` 預期會得到 403「Resource not accessible by integration」（憑記憶，未驗證）；這種回應檢查一樣會拒絕，因為它拒絕 401 以外的所有回應。檢查是在 `sbx exec` 的 shell 中執行；sbx 對 agent 自己的行程（`sbx run`）是否用不同方式設定 placeholder，還沒驗證（A32）。以及 `sbx secret ls` 的格式；kit 讀取它，以便在有 `github` secret 對所有 sandbox 生效時拒絕 `--no-token`（A32）。
 - `--mcp NAME`：`sbx create` 是否接受 `--static-mcp NAME`，如同 Docker 對 `sbx run` 的記載。gateway 本身已看過可以搭配 `--static-mcp` 運作（第 1 節）。
 - 從 `/tmp/agentctl-output/` 交回的檔案：`sbx exec` 是否原封不動地傳遞 `tar` 的二進位輸出（A33）。archive 由 kit 自己解開。sbx 能否從執行中的 sandbox 收回 secret，讓複製在沒有 token 的情況下進行，目前不知道；kit 沒有嘗試。
 - `--json`。
