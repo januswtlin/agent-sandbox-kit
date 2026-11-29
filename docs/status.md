@@ -45,6 +45,15 @@ Harnesses:
 - The settings in `sandbox/codex-config.example.toml`.
 - Ollama: whether `localhost:11434` is the address a sandbox must use (it may be `host.docker.internal:11434`), and that the per-sandbox rule opens only that port.
 
+`agentctl run` options, added after the runs above and not yet seen on a Mac:
+
+- `--prompt-file FILE`.
+- `--no-token`: that the sandbox then has no `GH_TOKEN` at all, that sbx sets none for a reason of its own, and the format of `sbx secret ls`, which the kit reads to refuse `--no-token` while a `github` secret applies to every sandbox (A32).
+- `--mcp NAME`: that `sbx create` takes `--static-mcp NAME`, as Docker documents for `sbx run`. The gateway itself was seen working with `--static-mcp` (section 1).
+- Files handed back from `/tmp/agentctl-output/`: that `sbx exec` passes the binary output of `tar` unchanged (A33). The kit unpacks the archive itself. Whether sbx can take a secret away from a running sandbox, so that the copy runs without the token, is not known; the kit does not try.
+- `--json`.
+- Keeping an interactive run alive in tmux, and that `tmux kill-session` removes its sandbox through the kit's hangup handling (A35).
+
 The Mac:
 
 - `agentctl clean` on a real leftover sandbox.
@@ -74,9 +83,5 @@ The Mac:
 
 - Narrow the allowlist rules to port 443. It needs one more `AGENT_RESET_POLICY=1 agentctl setup`.
 - Clear errors from the token helper: "the App is not installed on OWNER/REPO" for a 404 and "the App id or key is wrong" for a 401, instead of a traceback. `agentctl run` asks for a token on the host before it creates a sandbox, and passes `--show-error` to `sbx secret set`.
-- For tools that build on the kit:
-  - a run that needs no GitHub access, with no GitHub token at all;
-  - files written in the sandbox handed back to the host when the run ends;
-  - a long-lived run that is ended explicitly;
-  - creating and preparing a sandbox as a step of its own, apart from running in it, so that the next one can be ready ahead of time.
+- For tools that build on the kit: creating and preparing a sandbox as a step of its own, apart from running in it, so that the next one can be ready ahead of time. Done, not yet verified (section 2): a run with no GitHub token at all (`--no-token`), files handed back to the host when the run ends (`/tmp/agentctl-output/`), and a long-lived run ended explicitly (tmux, [setup](setup.md) section 9).
 - Deferred: a separate App per GitHub account, chosen by the repository's owner (`~/.config/agent-app/OWNER/`). One public App installed on several accounts covers the need for now.

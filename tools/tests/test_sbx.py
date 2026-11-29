@@ -1,5 +1,6 @@
 import os
 import shutil
+import signal
 import tarfile
 import subprocess
 import tempfile
@@ -13,10 +14,14 @@ ROOT = Path(__file__).resolve().parents[2]
 # deny-all sandbox would (SBX_DIRECT: the answer to a probe around the proxy,
 # SBX_PROXIED: to a probe of a host no rule allows);
 # SBX_FAIL names one subcommand that fails (or `reset`); SBX_POLICY: a file holding the policy state.
+# SBX_OUTPUT: a host folder that stands for the sandbox's /tmp/agentctl-output/ (SBX_OUTPUT_FAIL=1:
+# its tar fails; SBX_OUTPUT_HANG=N: its tar hangs N s; SBX_OUTPUT_TAR: a file sent in its place;
+# SBX_DU: what du says); SBX_ENV_TOKEN: a GH_TOKEN the sandbox's environment shows;
+# SBX_SECRETS: what `secret ls` prints; SBX_SLOW_RUN=N: `run` takes N s; SBX_RM_HANG=N: `rm` hangs N s.
 FAKE_SBX = r"""#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$SBX_LOG"
 [ "$1" = --no-input ] && shift
-if [ "$1" = secret ] && [ -n "${SBX_SLOW_SECRET:-}" ]; then sleep "$SBX_SLOW_SECRET"; echo secret-done >> "$SBX_LOG"; fi
+if [ "$1 $2" = "secret set" ] && [ -n "${SBX_SLOW_SECRET:-}" ]; then sleep "$SBX_SLOW_SECRET"; echo secret-done >> "$SBX_LOG"; fi
 # Policy state: SBX_POLICY (a file) holds the preset and the global allow count.
 if [ "$1" = policy ] && [ -n "${SBX_POLICY:-}" ]; then
   preset=""; count=0; [ -s "$SBX_POLICY" ] && read -r preset count < "$SBX_POLICY"
@@ -37,6 +42,27 @@ fi
 if [ "$1" = create ] && [ -n "${SBX_MIRROR:-}" ]; then
   git -C "$SBX_MIRROR" update-ref "refs/sandboxes/$4/main" HEAD
   [ "${SBX_MIRROR_LOCK:-}" = 1 ] && : > "$SBX_MIRROR/.git/refs/sandboxes/$4/main.lock"
+fi
+if [ "$1 $2" = "secret ls" ]; then
+  [ "${SBX_FAIL:-}" = secret ] && exit 1
+  [ -n "${SBX_SECRETS:-}" ] && printf '%b\n' "$SBX_SECRETS"; exit 0
+fi
+if [ "$1" = run ] && [ -n "${SBX_SLOW_RUN:-}" ]; then exec sleep "$SBX_SLOW_RUN"; fi
+if [ "$1" = rm ] && [ -n "${SBX_RM_HANG:-}" ]; then exec sleep "$SBX_RM_HANG"; fi
+if [ "$1" = exec ] && [ "$3 $4 $5" = "-- du -sk" ]; then
+  if [ -n "${SBX_DU:-}" ]; then printf '%s\t/tmp/agentctl-output\n' "$SBX_DU"; else du -sk "$SBX_OUTPUT"; fi; exit 0
+fi
+if [ "$1" = exec ] && [ "$3 $4 $5 $6" = "-- tar -C /tmp/agentctl-output" ]; then
+  [ "${SBX_OUTPUT_FAIL:-}" = 1 ] && exit 1
+  [ -n "${SBX_OUTPUT_HANG:-}" ] && exec sleep "$SBX_OUTPUT_HANG"
+  [ -n "${SBX_OUTPUT_TAR:-}" ] && exec cat "$SBX_OUTPUT_TAR"
+  exec tar -C "$SBX_OUTPUT" -cf - .
+fi
+if [ "$1" = exec ] && [ "$3" = -- ] && [ "$4" = test ] && [ "${6:-}" = /tmp/agentctl-output ]; then
+  [ -n "${SBX_OUTPUT:-}" ]; exit $?
+fi
+if [ "$1" = exec ] && [ "$3 $4 $5 $6" = "-- sh -lc env" ]; then
+  echo "PATH=/usr/bin"; [ -n "${SBX_ENV_TOKEN:-}" ] && echo "GH_TOKEN=$SBX_ENV_TOKEN"; exit 0
 fi
 case "$1" in
   ls) [ "${SBX_FAIL:-}" = ls ] && exit 1; [ -n "${SBX_LIST:-}" ] && printf '%s\n' $SBX_LIST; exit 0 ;;
@@ -96,7 +122,7 @@ class SbxTests(unittest.TestCase):
         return run, calls
 
     def verbs(self, calls):
-        return [c.split()[0] for c in calls]
+        return [c.split()[0] for c in calls if c.strip()]
 
     @staticmethod
     def helpers(calls):
@@ -108,11 +134,17 @@ class SbxTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         verbs = self.verbs(calls)
         self.assertLess(verbs.index("create"), verbs.index("run"))
-        self.assertEqual(verbs[-2:], ["run", "rm"])
+        self.assertEqual(verbs[-1], "rm")
+        # Between the agent and the removal only the look for output the run left.
+        self.assertEqual(calls[verbs.index("run") + 1:-1], [f"exec {self.name(calls)} -- test -d /tmp/agentctl-output"])
         self.assertIn("--clone", next(c for c in calls if c.startswith("create")))
         self.assertEqual([Path(h).name for h in self.helpers(calls)], ["github-token"])
         self.assertTrue(any(c.endswith("-- -p do it") for c in calls if c.startswith("run")))
         self.assertFalse(list((self.tmp / "state").rglob("*.created")))
+
+    @staticmethod
+    def name(calls):
+        return next(c for c in calls if c.startswith("create")).split("--name ")[1].split()[0]
 
     def test_the_helper_asks_for_a_token_that_outlasts_the_proxys_refresh_interval(self):
         _, calls = self.agentctl("run", "--prompt", "x")
@@ -451,6 +483,398 @@ class SbxTests(unittest.TestCase):
             run, calls = self.agentctl(*args)
             self.assertNotEqual(run.returncode, 0, args)
             self.assertNotIn("create", self.verbs(calls), args)
+
+
+
+class RunOptionTests(unittest.TestCase):
+    """`agentctl run` options: a prompt from a file, no token, MCP servers, output handed back, JSON."""
+
+    setUp = SbxTests.setUp
+    agentctl = SbxTests.agentctl
+    verbs = SbxTests.verbs
+    name = staticmethod(SbxTests.name)
+
+    def run_line(self, calls):
+        return next(c for c in calls if c.startswith("run "))
+
+    def test_a_prompt_file_reaches_the_harness_as_the_prompt_text_does(self):
+        prompt = self.tmp / "prompt.txt"
+        prompt.write_text("do it\nand then stop\n")
+        run, calls = self.agentctl("run", "--prompt-file", str(prompt))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(calls[calls.index(next(c for c in calls if c.startswith("run "))) + 1], "and then stop")
+        self.assertTrue(self.run_line(calls).endswith("-- -p do it"))
+        self.assertEqual(self.verbs(calls)[-1], "rm")
+        _, calls2 = self.agentctl("run", "codex", "--prompt-file", str(prompt))
+        self.assertIn("-- exec do it", [c for c in calls2 if c.startswith("run ")][-1])
+
+    def test_a_prompt_file_is_one_argument(self):
+        # The fake logs "$*"; a prompt split into words would look the same, so count them.
+        bin_sbx = self.tmp / "bin" / "sbx"
+        bin_sbx.write_text(bin_sbx.read_text().replace(
+            'printf \'%s\\n\' "$*" >> "$SBX_LOG"',
+            'printf \'%s\\n\' "$*" >> "$SBX_LOG"; [ "$1" = run ] && echo "argc=$#" >> "$SBX_LOG"', 1))
+        prompt = self.tmp / "prompt.txt"
+        prompt.write_text("three words here")
+        run, calls = self.agentctl("run", "--prompt-file", str(prompt))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("argc=6", calls)     # run --name NAME -- -p PROMPT
+
+    def test_prompt_file_is_refused_with_prompt_or_agent_and_when_unreadable(self):
+        prompt = self.tmp / "prompt.txt"
+        prompt.write_text("x")
+        unreadable = self.tmp / "secret-prompt.txt"
+        unreadable.write_text("x")
+        unreadable.chmod(0)
+        cases = [["--prompt-file", str(prompt), "--prompt", "x"], ["--prompt", "x", "--prompt-file", str(prompt)],
+                 ["--agent", "--prompt-file", str(prompt)], ["--prompt-file", str(prompt), "--agent"],
+                 ["--prompt-file", str(self.tmp / "missing.txt")], ["--prompt-file", str(self.tmp)],
+                 ["--prompt-file"]]
+        if os.geteuid() != 0:   # root reads any file
+            cases.append(["--prompt-file", str(unreadable)])
+        for args in cases:
+            with self.subTest(args=args):
+                run, calls = self.agentctl("run", *args)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertNotIn("create", self.verbs(calls))
+
+    def test_no_token_sets_no_secret_writes_no_helper_and_says_token_none(self):
+        app = Path(self.env["AGENT_APP_DIR"])
+        shutil.rmtree(app)    # no App is needed without a token
+        run, calls = self.agentctl("run", "--no-token", "--prompt", "x")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertFalse(any(c.startswith("secret set") for c in calls))
+        self.assertFalse(list((self.tmp / "state").rglob("github-token")))
+        self.assertIn("token=none", run.stderr)
+        log = Path(run.stdout.split("log: ")[1].split()[0])
+        self.assertIn("token=none", log.read_text())
+        self.assertIn(f"exec {self.name(calls)} -- sh -lc env", calls)
+        self.assertEqual(self.verbs(calls)[-1], "rm")
+
+    def test_with_a_token_the_start_line_says_so(self):
+        run, calls = self.agentctl("run", "--prompt", "x")
+        self.assertIn("token=app", run.stderr)
+        self.assertIn("secret", self.verbs(calls))
+
+    def test_no_token_stops_when_the_sandbox_shows_a_github_token_anyway(self):
+        run, calls = self.agentctl("run", "--no-token", "--prompt", "x", SBX_ENV_TOKEN="ghs_placeholder")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("GH_TOKEN", run.stderr)
+        self.assertNotIn("run", self.verbs(calls))
+        self.assertEqual(self.verbs(calls)[-1], "rm")
+
+    def test_check_keeps_the_token(self):
+        run, calls = self.agentctl("check")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("secret", self.verbs(calls))
+
+    def test_mcp_servers_reach_create_as_static_mcp(self):
+        run, calls = self.agentctl("run", "--mcp", "host-tools", "--mcp", "a1", "--prompt", "x")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        create = next(c for c in calls if c.startswith("create"))
+        self.assertIn("--static-mcp host-tools --static-mcp a1 claude .", create)
+        self.assertIn("mcp=host-tools,a1", run.stderr)
+        _, calls = self.agentctl("run", "--prompt", "x")
+        self.assertNotIn("--static-mcp", [c for c in calls if c.startswith("create")][-1])
+
+    def test_bad_mcp_names_are_refused_before_anything_is_created(self):
+        for bad in ("Host", "-x", "a b", "a/b", "x" * 41, "a;rm", ""):
+            with self.subTest(bad=bad):
+                run, calls = self.agentctl("run", "--mcp", bad, "--prompt", "x")
+                self.assertNotEqual(run.returncode, 0)
+                self.assertNotIn("create", self.verbs(calls))
+
+    def output_dir(self, **files):
+        src = self.tmp / "sandbox-output"
+        src.mkdir()
+        for rel, text in files.items():
+            (src / rel).parent.mkdir(parents=True, exist_ok=True)
+            (src / rel).write_text(text)
+        return src
+
+    def test_output_is_copied_to_the_log_folder_before_removal_in_every_mode(self):
+        for args in (["--prompt", "x"], ["--agent"], []):
+            with self.subTest(args=args):
+                src = self.output_dir(**{"result.txt": "done\n", "sub/more.json": "{}"})
+                run, calls = self.agentctl("run", "--label", "job", *args, SBX_OUTPUT=str(src))
+                self.assertEqual(run.returncode, 0, run.stderr)
+                name = self.name(calls)
+                stamp = name.rsplit("-", 1)[1]
+                dest = self.tmp / f"state/agent-sandbox-kit/logs/o/r/job-claude-{stamp}.out"
+                self.assertIn(f"output: {dest}", run.stdout)
+                self.assertEqual((dest / "result.txt").read_text(), "done\n")
+                self.assertEqual((dest / "sub/more.json").read_text(), "{}")
+                self.assertEqual(oct(dest.stat().st_mode & 0o777), "0o700")
+                self.assertFalse((dest / "result.txt").stat().st_mode & 0o111)
+                copy = calls.index(f"exec {name} -- tar -C /tmp/agentctl-output -cf - .")
+                self.assertLess(copy, calls.index(f"rm --force {name}"))
+                self.assertFalse(list(dest.parent.glob(".out.*")))
+                shutil.rmtree(src)
+                self.log.unlink()
+
+    def test_no_output_folder_means_no_copy_and_no_output_line(self):
+        run, calls = self.agentctl("run", "--prompt", "x")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertFalse(any("tar -C /tmp/agentctl-output" in c for c in calls))
+        self.assertNotIn("output:", run.stdout)
+
+    def test_a_failed_copy_warns_and_keeps_the_runs_status(self):
+        src = self.output_dir(**{"a.txt": "x"})
+        run, calls = self.agentctl("run", "--prompt", "x", SBX_OUTPUT=str(src), SBX_OUTPUT_FAIL="1")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("output was not copied", run.stderr)
+        self.assertEqual(self.verbs(calls)[-1], "rm")
+        self.assertFalse(list((self.tmp / "state").rglob("*.out")))
+        self.assertFalse(list((self.tmp / "state").rglob(".out.*")))
+        # A failing agent keeps its own status too.
+        run, _ = self.agentctl("run", "--prompt", "x", SBX_OUTPUT=str(src), SBX_OUTPUT_FAIL="1", SBX_FAIL="run")
+        self.assertEqual(run.returncode, 1, run.stderr)
+
+    def test_links_and_other_special_files_in_the_output_are_removed_with_a_warning(self):
+        src = self.output_dir(**{"keep.txt": "x"})
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (src / "to-file").symlink_to(self.tmp / "app" / "key.pem")
+        (src / "to-dir").symlink_to(outside)
+        os.mkfifo(src / "pipe")
+        run, calls = self.agentctl("run", "--prompt", "x", SBX_OUTPUT=str(src))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        dest = Path(run.stdout.split("output: ")[1].split()[0])
+        self.assertEqual(sorted(p.name for p in dest.iterdir()), ["keep.txt"])
+        for entry in ("to-file", "to-dir", "pipe"):
+            self.assertIn(f"skipped {entry}", run.stderr)
+
+    def test_output_over_50_mb_is_not_kept(self):
+        src = self.output_dir()
+        with open(src / "big.bin", "wb") as f:
+            f.truncate(51 * 1024 * 1024)     # sparse: du in the sandbox sees little, the stream does not
+        run, calls = self.agentctl("run", "--prompt", "x", SBX_OUTPUT=str(src))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("over 50 MB", run.stderr)
+        self.assertNotIn("output:", run.stdout)
+        self.assertFalse(list((self.tmp / "state").rglob("*.out")))
+        self.assertFalse(list((self.tmp / "state").rglob(".out.*")))
+        self.assertEqual(self.verbs(calls)[-1], "rm")
+
+    def test_output_the_sandbox_says_is_too_big_is_not_even_streamed(self):
+        src = self.output_dir(**{"a.txt": "x"})
+        run, calls = self.agentctl("run", "--prompt", "x", SBX_OUTPUT=str(src), SBX_DU="60000")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("in the sandbox, over 50 MB", run.stderr)
+        self.assertFalse(any("tar -C" in c for c in calls))
+        self.assertEqual(self.verbs(calls)[-1], "rm")
+
+    def test_a_crafted_archive_cannot_place_anything_outside_or_anything_but_files(self):
+        import io
+        crafted = self.tmp / "crafted.tar"
+        with tarfile.open(crafted, "w", format=tarfile.GNU_FORMAT) as t:
+            def add(name, data=b"x", **kw):
+                info = tarfile.TarInfo(name)
+                for k, v in kw.items():
+                    setattr(info, k, v)
+                info.size = len(data) if info.isreg() else 0
+                t.addfile(info, io.BytesIO(data) if info.isreg() else None)
+            add("./ok.txt", b"fine")
+            add("../escape.txt")
+            add("/abs.txt")
+            add("./sub/../../up.txt")
+            add("./hard", type=tarfile.LNKTYPE, linkname="/etc/passwd")
+            add("./sym", type=tarfile.SYMTYPE, linkname="/etc")
+            add("./dev", type=tarfile.CHRTYPE, devmajor=1, devminor=3)
+            add("./exe.sh", b"#!/bin/sh\n", mode=0o4755)
+            add("./sparse", type=tarfile.GNUTYPE_SPARSE)
+        src = self.output_dir()
+        run, _ = self.agentctl("run", "--prompt", "x", SBX_OUTPUT=str(src), SBX_OUTPUT_TAR=str(crafted))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        dest = Path(run.stdout.split("output: ")[1].split()[0])
+        self.assertEqual(sorted(p.name for p in dest.rglob("*")), ["exe.sh", "ok.txt"])
+        self.assertEqual((dest / "ok.txt").read_text(), "fine")
+        self.assertEqual(oct((dest / "exe.sh").stat().st_mode & 0o7777), "0o600")
+        for name in ("escape.txt", "abs.txt", "up.txt"):
+            self.assertFalse(list(self.tmp.rglob(name)), name)
+        self.assertIn("skipped sparse", run.stderr)
+        self.assertEqual(run.stderr.count("skipped"), 7, run.stderr)
+
+    def test_a_copy_that_hangs_is_cut_off_and_the_sandbox_still_removed(self):
+        src = self.output_dir(**{"a.txt": "x"})
+        began = time.monotonic()
+        run, calls = self.agentctl("run", "--prompt", "x", SBX_OUTPUT=str(src), SBX_OUTPUT_HANG="30",
+                                   AGENT_OUTPUT_TIMEOUT="2")
+        self.assertLess(time.monotonic() - began, 20)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("longer than 2 s", run.stderr)
+        self.assertEqual(self.verbs(calls)[-1], "rm")
+
+    def test_a_removal_that_hangs_is_stopped_with_a_warning_that_names_clean(self):
+        began = time.monotonic()
+        run, _ = self.agentctl("run", "--prompt", "x", SBX_RM_HANG="30", AGENT_RM_TIMEOUT="2")
+        self.assertLess(time.monotonic() - began, 20)
+        self.assertEqual(run.returncode, 0, run.stderr)      # the run's own status
+        self.assertIn("did not finish within 2 s", run.stderr)
+        self.assertIn("agentctl clean", run.stderr)
+        # Its record stays, so that the next run lists it and clean removes it.
+        self.assertTrue(list((self.tmp / "state").rglob("run.??????")))
+
+    def test_sbx_rm_runs_with_the_default_signal_dispositions(self):
+        # cleanup ignores TERM; the removal it starts must not inherit that.
+        probe = self.tmp / "sigign"
+        bin_sbx = self.tmp / "bin" / "sbx"
+        bin_sbx.write_text(bin_sbx.read_text().replace(
+            "case \"$1\" in\n  ls)",
+            "[ \"$1\" = rm ] && grep SigIgn /proc/$$/status > \"$SBX_SIGIGN\"\ncase \"$1\" in\n  ls)", 1))
+        if not Path("/proc/self/status").exists():
+            self.skipTest("needs /proc")
+        run, _ = self.agentctl("run", "--prompt", "x", SBX_SIGIGN=str(probe))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        ignored = int(probe.read_text().split()[1], 16)
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            self.assertFalse(ignored & (1 << (sig - 1)), sig)
+
+    def popen(self, *args, **env):
+        return subprocess.Popen(["python3", "-I", str(ROOT / "tools/run.py"), *args], cwd=self.repo,
+                                env=dict(self.env, **env), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def wait_for_call(self, text, seconds=20):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if self.log.exists() and text in self.log.read_text():
+                return
+            time.sleep(0.1)
+        self.fail(f"no call with {text!r}")
+
+    def test_a_signal_during_the_copy_does_not_stop_the_removal(self):
+        src = self.output_dir(**{"a.txt": "x"})
+        proc = self.popen("run", "--prompt", "x", SBX_OUTPUT=str(src), SBX_OUTPUT_HANG="30", AGENT_OUTPUT_TIMEOUT="3")
+        self.wait_for_call("tar -C /tmp/agentctl-output")
+        proc.send_signal(signal.SIGTERM)
+        proc.send_signal(signal.SIGHUP)
+        proc.communicate(timeout=30)
+        self.assertEqual(self.verbs(self.log.read_text().splitlines())[-1], "rm")
+
+    def test_json_prints_one_line_on_stdout_after_removal(self):
+        import json
+        src = self.output_dir(**{"a.txt": "x"})
+        run, calls = self.agentctl("run", "--json", "--no-token", "--label", "j1", "--prompt", "x", SBX_OUTPUT=str(src))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        lines = run.stdout.splitlines()
+        self.assertEqual(len(lines), 1, run.stdout)
+        data = json.loads(lines[0])
+        self.assertEqual(list(data), ["sandbox", "harness", "label", "token", "log", "output", "status"])
+        self.assertEqual(data["sandbox"], self.name(calls))
+        self.assertEqual((data["harness"], data["label"], data["token"], data["status"]), ("claude", "j1", False, 0))
+        self.assertTrue(Path(data["log"]).is_file())
+        self.assertTrue((Path(data["output"]) / "a.txt").is_file())
+        self.assertIn("log: ", run.stderr)           # the rest went to stderr
+        self.assertIn("output: ", run.stderr)
+
+    def test_json_keeps_the_exit_status_and_reports_it_with_no_output(self):
+        import json
+        prompt = self.tmp / "p.txt"
+        prompt.write_text("x")
+        run, _ = self.agentctl("run", "codex", "--json", "--prompt-file", str(prompt), SBX_FAIL="run")
+        self.assertEqual(run.returncode, 1)
+        data = json.loads(run.stdout)
+        self.assertEqual((data["status"], data["output"], data["token"], data["harness"]), (1, None, True, "codex"))
+
+    def null_json(self, run, status=1):
+        import json
+        lines = run.stdout.splitlines()
+        self.assertEqual(len(lines), 1, run.stdout + run.stderr)
+        data = json.loads(lines[0])
+        self.assertEqual(data["status"], status)
+        self.assertEqual(run.returncode, status)
+        return data
+
+    def test_json_is_printed_for_a_run_refused_before_a_sandbox_is_named(self):
+        cases = [(["--json"], "needs --prompt"), (["--json", "--agent"], "needs --prompt"),
+                 (["--json", "--prompt", "x", "--what"], "unknown option"),
+                 (["--json", "--prompt", "x", "--mcp", "Bad"], "not an MCP server name")]
+        for args, message in cases:
+            with self.subTest(args=args):
+                run, calls = self.agentctl("run", *args)
+                data = self.null_json(run)
+                self.assertIsNone(data["sandbox"])
+                self.assertIn(message, run.stderr)
+                self.assertNotIn("create", self.verbs(calls))
+        # A refused repository, and a missing App.
+        # (The tree is checked once the sandbox is named, just before it is created.)
+        (self.repo / ".env").write_text("x\n")
+        self.log.unlink(missing_ok=True)
+        run, calls = self.agentctl("run", "--json", "--prompt", "x")
+        self.null_json(run)
+        self.assertNotIn("create", self.verbs(calls))
+        (self.repo / ".env").unlink()
+        shutil.rmtree(self.env["AGENT_APP_DIR"])
+        run, _ = self.agentctl("run", "--json", "--prompt", "x")
+        data = self.null_json(run)
+        self.assertEqual((data["sandbox"], data["harness"], data["token"]), (None, "claude", True))
+
+    def test_json_is_printed_when_the_start_fails(self):
+        run, calls = self.agentctl("run", "--json", "--prompt", "x", SBX_FAIL="create")
+        data = self.null_json(run)
+        self.assertEqual(data["sandbox"], self.name(calls))
+        self.assertEqual(self.verbs(calls)[-1], "rm")
+
+    def test_json_is_printed_when_the_run_is_terminated_and_the_sandbox_is_removed(self):
+        import json
+        proc = self.popen("run", "--json", "--prompt", "x", SBX_SLOW_RUN="60")
+        self.wait_for_call("run --name")
+        began = time.monotonic()
+        proc.send_signal(signal.SIGTERM)
+        out, err = proc.communicate(timeout=30)
+        self.assertLess(time.monotonic() - began, 20)
+        data = json.loads(out)
+        self.assertEqual(len(out.splitlines()), 1, out)
+        self.assertEqual(data["status"], 143, err)
+        self.assertEqual(proc.returncode, 143)
+        self.assertTrue(data["sandbox"].startswith("ag-"))
+        self.assertEqual(self.verbs(self.log.read_text().splitlines())[-1], "rm")
+
+    def test_json_stdout_is_not_held_open_by_anything_the_run_started(self):
+        # A child left running would keep the pipe open and communicate() waiting.
+        proc = self.popen("run", "--json", "--prompt", "x")
+        began = time.monotonic()
+        out, _ = proc.communicate(timeout=30)
+        self.assertLess(time.monotonic() - began, 20)
+        self.assertEqual(len(out.splitlines()), 1)
+
+    def test_a_prompt_that_starts_with_a_dash_is_refused(self):
+        prompt = self.tmp / "p.txt"
+        prompt.write_text("\n  --dangerously-skip-permissions\n")
+        for args in (["--prompt", "--dangerously-skip-permissions"], ["--prompt", "  -x"], ["--prompt-file", str(prompt)]):
+            with self.subTest(args=args):
+                run, calls = self.agentctl("run", *args)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("may not start with -", run.stderr)
+                self.assertNotIn("create", self.verbs(calls))
+        run, _ = self.agentctl("run", "--prompt", "fix a-b and --flags")
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_no_token_is_refused_while_a_github_secret_applies_to_every_sandbox(self):
+        for secrets in ("NAME     SCOPE\ngithub   global", "GitHub (all sandboxes)"):
+            with self.subTest(secrets=secrets):
+                run, calls = self.agentctl("run", "--no-token", "--prompt", "x", SBX_SECRETS=secrets)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("every sandbox", run.stderr)
+                self.assertNotIn("create", self.verbs(calls))
+                self.log.unlink()
+        run, calls = self.agentctl("run", "--no-token", "--prompt", "x", SBX_FAIL="secret")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertNotIn("create", self.verbs(calls))
+        self.log.unlink()
+        # A secret of another run's sandbox, or another service's, is no obstacle.
+        run, calls = self.agentctl("run", "--no-token", "--prompt", "x",
+                                   SBX_SECRETS="NAME SCOPE\ngithub ag-r-123456-run-claude-abc\nopenai global")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("secret ls", calls)
+        self.assertFalse(any(c.startswith("secret set") for c in calls))
+
+    def test_a_repeated_mcp_name_is_passed_once(self):
+        run, calls = self.agentctl("run", "--mcp", "a1", "--mcp", "b2", "--mcp", "a1", "--prompt", "x")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        create = next(c for c in calls if c.startswith("create"))
+        self.assertEqual(create.count("--static-mcp"), 2)
+        self.assertIn("--static-mcp a1 --static-mcp b2 claude", create)
 
 
 

@@ -266,6 +266,10 @@ Options, all optional and in any order after the harness:
 | `--settings FILE` | Use this Claude Code settings file instead of `sandbox/claude-settings.json` |
 | `--label NAME` | A name for the run (a-z, 0-9, `-`; at most 20 characters), part of the sandbox's name |
 | `--prompt TEXT` | Run unattended: the agent gets the prompt and the sandbox is removed when it ends. Not with `--agent` |
+| `--prompt-file FILE` | As `--prompt`, with the prompt read from FILE on the Mac. Not with `--prompt` or `--agent` |
+| `--no-token` | No GitHub token in the sandbox at all, not even the placeholder |
+| `--mcp NAME` | Attach the host MCP server NAME, registered with `sbx mcp add`. May be given more than once |
+| `--json` | Only with `--prompt` or `--prompt-file`: one JSON line on stdout at the end, everything else on stderr |
 
 An unattended run:
 
@@ -274,6 +278,42 @@ agentctl run --prompt "Reply with the single word ok and stop."
 ```
 
 Expect `log: <path>` at the end. The log stays on the host under `~/.local/state/agent-sandbox-kit/logs/`. Unattended Claude Code runs `claude -p`, Codex runs `codex exec`, Ollama runs `codex exec --oss`. For Ollama the model is `devstral` unless you set `OLLAMA_MODEL`.
+
+For a long prompt, put it in a file on the Mac and use `--prompt-file FILE`. The agent gets the file's text exactly as it would get the same text from `--prompt`, as one argument. A missing or unreadable file is refused before anything is created. A prompt, from either option, whose first character other than a space is `-` is refused: the harness would read it as an option of its own.
+
+**Without a token.** A run that needs nothing from GitHub can go without one: `--no-token`. It means no GitHub secret from the kit: the kit does not set its `github` secret for the sandbox and writes no token helper, so the sbx proxy has nothing of the kit's to swap in and the sandbox should hold no `GH_TOKEN`, not even the placeholder. The App's id and key are not needed for it. sbx adds secrets at its proxy, outside the sandbox, so a `github` secret set in sbx for every sandbox would still reach it. Before it creates the sandbox, the kit therefore reads `sbx secret ls` and refuses `--no-token` while it lists a `github` secret that names none of the kit's sandboxes (`ag-...`), or when it cannot list the secrets at all. The format of that listing is not verified yet, so the check fails closed. The line that names the sandbox, on the terminal and in the log, says `token=none` (`token=app` with the token). As a second layer, after the network probes the kit lists the environment of a login shell in the sandbox and stops if `GH_TOKEN` or `GITHUB_TOKEN` is set there. That sbx sets none when no secret is set is not verified yet (checklist A32). The agent can still read a public repository; it cannot push. `agentctl check` and `agentctl github-check` always use the token.
+
+**MCP servers.** `--mcp NAME`, given once per server, attaches an MCP server you registered on the Mac with `sbx mcp add`: the kit passes `--static-mcp NAME` to `sbx create`. Docker documents that flag for `sbx run`; that `sbx create` takes it is not verified yet. A name is a-z, 0-9 and `-`, at most 40 characters. An MCP server given with `--mcp` runs on the Mac, outside the sandbox, with your rights and with whatever credentials it holds itself, which `--no-token` does not touch: whatever its tools can do, the agent can do through them. Attach only a server whose every tool you would let the agent use.
+
+**Files handed back.** Whatever a run leaves in `/tmp/agentctl-output/` in the sandbox is copied to the Mac when the run ends, in any mode, before the sandbox is removed. It goes to `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/LABEL-HARNESS-STAMP.out/`, next to the run's log, and the run prints `output: <path>`. The copy is data, and nothing runs it. The sandbox sends the folder as a tar archive on the output of `sbx exec NAME -- tar -C /tmp/agentctl-output -cf - .`, and the kit unpacks it on the Mac itself, so `sbx` writes nothing on the Mac: only regular files and folders, never a path that is absolute or contains `..`, into a new folder only you can read (mode 700), every file mode 600. Anything else in the archive, a symbolic or hard link or a device for example, is skipped with a warning. The output may be at most 50 MB: the kit asks the sandbox's `du` first, and counts the bytes as they arrive, which is what holds; over the cap, nothing is kept. The copy may take at most 120 seconds (`AGENT_OUTPUT_TIMEOUT`), and a signal during it, or during the removal that follows, does not stop the removal. The removal itself may take at most 120 seconds (`AGENT_RM_TIMEOUT`); if it takes longer it is stopped, with a warning to run `agentctl clean`. A failed copy is a warning and does not change the run's exit status. When the folder does not exist in the sandbox, nothing is copied. The sandbox still holds its token while the copy runs: the kit knows no sbx command that takes a secret away from a running sandbox. That `sbx exec` passes binary output unchanged is not verified yet (checklist A33).
+
+**JSON.** With `--prompt` or `--prompt-file`, `--json` prints exactly one line of JSON on stdout once the sandbox is removed. Everything else the command prints goes to stderr:
+
+```json
+{"sandbox": "ag-...", "harness": "claude", "label": "run", "token": true, "log": "/Users/.../run-claude-....log", "output": null, "status": 0}
+```
+
+`token` is `false` with `--no-token`. `output` is the folder of the files handed back, or `null`. `status` is the run's exit status, which the command also exits with. The line is printed however the run ends: when its start fails, when it is stopped with a signal (the signal is passed on, and the sandbox is removed first), and when it is refused before a sandbox is named, a bad option or a missing App for example; then `sandbox` and what was not known yet are `null`. The run itself goes on in a child process whose stdout is the command's stderr, so nothing it starts keeps your stdout open. With `--json`, Ctrl-C ends the run with status 143, not 130, because the child is stopped with TERM.
+
+**Keeping an interactive run alive beyond one terminal.** Start it in tmux, which keeps it running when you close the terminal:
+
+```bash
+tmux new -d -s NAME 'cd ~/dev/REPO && agentctl run --agent --label NAME'
+```
+
+Attach to it, from any terminal on the Mac:
+
+```bash
+tmux attach -t NAME
+```
+
+End it:
+
+```bash
+tmux kill-session -t NAME
+```
+
+Ending the tmux session hangs up the run, and the kit's hangup handling removes the sandbox, as when a terminal window is closed. This is not verified with tmux yet: after `kill-session`, check with `sbx ls` that no `ag-...` sandbox of the run is left (checklist A35).
 
 `agentctl run` refuses to start:
 

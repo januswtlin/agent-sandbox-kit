@@ -3,10 +3,11 @@
 # through `agentctl`, from inside the git repository the agent should work on.
 #
 #   agentctl setup     once per Mac: lock sbx down
-#   agentctl run [HARNESS] [--agent | --prompt TEXT] [--build-network] [--settings FILE] [--label NAME]
+#   agentctl run [HARNESS] [--agent | --prompt TEXT | --prompt-file FILE] [--build-network]
+#                [--settings FILE] [--label NAME] [--no-token] [--mcp NAME]... [--json]
 #                      a fresh sandbox for the repository you are in, removed when it
 #                      ends: a shell in it by default, the agent itself with --agent,
-#                      or the agent unattended on one prompt with --prompt
+#                      or the agent unattended on one prompt with --prompt or --prompt-file
 #   agentctl check [HARNESS]
 #                      a fresh sandbox that runs the boundary checks from inside
 #
@@ -37,6 +38,10 @@
 # Before the first run, put your agent App's id and private key on the HOST:
 #   ~/.config/agent-app/app-id      (one line: the App ID)
 #   ~/.config/agent-app/key.pem     (chmod 600)
+#
+# With --no-token the sandbox gets no GitHub credential at all, not even the
+# placeholder. Whatever a run leaves in /tmp/agentctl-output/ in the sandbox is
+# copied to the host, as data, before the sandbox is removed.
 #
 # Run on a Mac with sbx v0.54.1 (November 2026); docs/status.md says what has been
 # seen working and what not. Run docs/checklist.md after setup.
@@ -85,6 +90,7 @@ short_hash() { python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.argv
 
 valid_harness() { case "$1" in claude|codex|ollama) ;; *) die "unknown harness: $1 (claude, codex or ollama)" ;; esac; }
 valid_label() { [[ "$1" =~ ^[a-z0-9][a-z0-9-]{0,19}$ ]] || die "not a label (a-z, 0-9, -; at most 20): $1"; }
+valid_mcp() { [[ "$1" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] || die "not an MCP server name (a-z, 0-9, -; at most 40): $1"; }
 valid_name() { [ "${#1}" -le 63 ] || die "sandbox name too long (${#1} > 63 characters): $1"; }
 
 # The repository the sandbox is for: AGENT_PROJECT_DIR, or the one the current
@@ -294,7 +300,9 @@ daemon_ready() {  # the daemon answers again after a restart or reset
   return 1
 }
 
-create() {  # create NAME HARNESS NETWORK SETTINGS_FILE RECORD
+create() {  # create NAME HARNESS NETWORK SETTINGS_FILE RECORD TOKEN [MCP...]
+  # TOKEN is github (the App token through the proxy) or none (no GitHub secret at
+  # all). Each MCP is a host MCP server registered with `sbx mcp add`.
   # Run as a process of its own (`sbx.sh _create`), never as `( create ... ) || ...`:
   # bash ignores errexit inside a command whose status is tested, so a failed
   # `sbx create` or `sbx secret set` would not stop it. RECORD gets the sandbox's
@@ -302,6 +310,12 @@ create() {  # create NAME HARNESS NETWORK SETTINGS_FILE RECORD
   # sandbox half made by a failed `sbx create` is removed too; a name that was
   # already taken is never written, so another run's sandbox is never removed.
   valid_name "$1"
+  case "$6" in github|none) ;; *) die "unknown token mode: $6" ;; esac
+  local mcp_flags=() mcp_names="" m
+  for m in "${@:7}"; do
+    valid_mcp "$m"
+    mcp_flags+=(--static-mcp "$m"); mcp_names="${mcp_names:+$mcp_names,}$m"
+  done
   no_secrets_in_tree
   # Never reuse a sandbox: whatever an earlier run left in it would carry over.
   if sbx ls 2>/dev/null | grep -qw -- "$1"; then
@@ -309,7 +323,8 @@ create() {  # create NAME HARNESS NETWORK SETTINGS_FILE RECORD
   fi
   printf '%s\n' "$1" > "$5"
   timing "checks before create"
-  (cd "$project" && sbx create --clone --name "$1" "$2" .)
+  # ${a[@]+...}: an empty array under set -u, in bash 3.2 too.
+  (cd "$project" && sbx create --clone --name "$1" ${mcp_flags[@]+"${mcp_flags[@]}"} "$2" .)
   timing "sbx create"
   # The network rules this sandbox gets come first, on their own: they are quick, and
   # the probes must see them. Then two things that do not depend on each other run
@@ -339,8 +354,11 @@ create() {  # create NAME HARNESS NETWORK SETTINGS_FILE RECORD
   }
   trap stop_background EXIT
   # The real token never enters the VM: the proxy asks the helper when it needs one.
-  sbx secret set github --sandbox "$1" --command "$helper" --refresh "${TOKEN_REFRESH_MINUTES}m" &
-  secret_pid=$!
+  # With no token, no secret is set: the sandbox has nothing to swap.
+  if [ "$6" = github ]; then
+    sbx secret set github --sandbox "$1" --command "$helper" --refresh "${TOKEN_REFRESH_MINUTES}m" &
+    secret_pid=$!
+  fi
   # Deny rules for the harness: a second, soft layer under the token and the network.
   if [ "$2" = "claude" ]; then
     { sbx exec "$1" -- mkdir -p /home/agent/.claude && sbx cp "$4" "$1:/home/agent/.claude/settings.json"; } &
@@ -348,25 +366,36 @@ create() {  # create NAME HARNESS NETWORK SETTINGS_FILE RECORD
   fi
   verify_network "$1" "$3"
   timing "network probes"
-  wait "$secret_pid" || { secret_pid=""; die "sbx secret set failed for sandbox $1; it has no GitHub token."; }
-  secret_pid=""
-  timing "sbx secret set (runs the token helper)"
+  if [ -n "$secret_pid" ]; then
+    wait "$secret_pid" || { secret_pid=""; die "sbx secret set failed for sandbox $1; it has no GitHub token."; }
+    secret_pid=""
+    timing "sbx secret set (runs the token helper)"
+  else
+    # Nothing of the kit's sets one; this catches one sbx sets anyway, for example
+    # from a github secret set for every sandbox. The environment of a login shell;
+    # only lines that set the variables count, so a profile's noise cannot hide one.
+    env_listing="$(sbx exec "$1" -- sh -lc env 2>/dev/null)" || die "cannot check sandbox $1 for a GitHub token."
+    found="$(printf '%s\n' "$env_listing" | grep -E '^(GH_TOKEN|GITHUB_TOKEN)=.' || true)"
+    [ -z "$found" ] || die "sandbox $1 has GH_TOKEN or GITHUB_TOKEN set although it was started without a token. Look for a github secret set for every sandbox: sbx secret ls"
+    timing "no token in the sandbox"
+  fi
   if [ -n "$settings_pid" ]; then
     wait "$settings_pid" || { settings_pid=""; die "could not copy the Claude Code settings into sandbox $1."; }
     settings_pid=""
   fi
   timing "harness settings"
   trap - EXIT
-  echo "sandbox $1: network=$3"
+  if [ "$6" = github ]; then echo "sandbox $1: network=$3 token=app${mcp_names:+ mcp=$mcp_names}"
+  else echo "sandbox $1: network=$3 token=none${mcp_names:+ mcp=$mcp_names}"; fi
 }
 
 conflict() {
-  echo "--agent and --prompt cannot be combined, and each is given once" >&2
+  echo "--agent, --prompt and --prompt-file cannot be combined, and each is given once" >&2
   usage_run
 }
 
 usage_run() {
-  sed -n '6,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  sed -n '6,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
   exit 1
 }
 
@@ -382,13 +411,16 @@ leftovers() {
   return 0
 }
 
-# start HARNESS NETWORK SETTINGS LABEL: create a sandbox for this run and
-# arrange its removal however the run ends. Sets $name and $log.
+# start HARNESS NETWORK SETTINGS LABEL [TOKEN [MCP...]]: create a sandbox for this
+# run and arrange its removal however the run ends. Sets $name and $log. TOKEN is
+# github (default) or none.
 start() {
   need_sbx
   timing "start"
   repository
-  install_helper
+  local token="${5:-github}"
+  # The helper is only for the token; without one, no App is needed.
+  if [ "$token" = none ]; then no_global_github_secret; else install_helper; fi
   timing "repository and helper"
   valid_harness "$1"; valid_label "$4"
   [ -f "$3" ] || die "no such settings file: $3"
@@ -405,24 +437,37 @@ start() {
   name="ag-$tag-$4-$1-$stamp"
   valid_name "$name"
   log="$log_dir/$4-$1-$stamp.log"
+  json_note sandbox "$name"; json_note log "$log"
   # This run's record, its own file. It gets the sandbox's name once that name is
   # known to be free; removal checks the name in it, never a file another run owns.
   record="$(mktemp "$log_dir/run.XXXXXX")"
   # shellcheck disable=SC2329  # run by the EXIT trap
   cleanup() {
+    # Nothing may stop the removal halfway: a signal now would skip `sbx rm` and leave
+    # the sandbox, and its token helper, behind. What runs from here on inherits the
+    # ignored signals; the output copy bounds its own time and kills with SIGKILL.
+    trap '' INT TERM HUP
     if [ "$(head -n 1 "$record" 2>/dev/null)" = "$name" ]; then
-      if sbx rm --force "$name" >> "$log" 2>&1; then
+      # Before removal: what the run left for the host (set by `run` once it started).
+      [ "${collect_output:-0}" = 1 ] && { copy_output || true; }
+      local rm_rc=0 rm_limit="${AGENT_RM_TIMEOUT:-120}"
+      [[ "$rm_limit" =~ ^[0-9]{1,4}$ ]] || rm_limit=120
+      bounded "$rm_limit" sbx rm --force "$name" >> "$log" 2>&1 || rm_rc=$?
+      if [ "$rm_rc" -eq 0 ]; then
         timing "sbx rm"
         rm -f "$record"
         # Only once the sandbox is gone; a failure here is a warning, not the run's status.
-        prune_refs "$name" > /dev/null 2>> "$log" \
+        bounded "$rm_limit" prune_refs "$name" > /dev/null 2>> "$log" \
           || echo "warning: could not remove refs/sandboxes/$name/ from $project; agentctl clean will try again" >&2
+      elif [ "$rm_rc" -eq 124 ]; then
+        echo "WARNING: sbx rm did not finish within $rm_limit s and was stopped; sandbox $name may still exist. When no run of this repository is active: agentctl clean" >&2
       else
         echo "WARNING: could not remove sandbox $name. When no run of this repository is active: agentctl clean" >&2
       fi
     else
       rm -f "$record"
     fi
+    return 0
   }
   trap cleanup EXIT
   trap 'exit 130' INT
@@ -431,13 +476,38 @@ start() {
   # untrapped SIGHUP.
   trap 'exit 129' HUP
   rc=0
-  AGENT_PROJECT_DIR="$project" bash "${BASH_SOURCE[0]}" _create "$name" "$1" "$2" "$3" "$record" > "$log" 2>&1 || rc=$?
+  AGENT_PROJECT_DIR="$project" bash "${BASH_SOURCE[0]}" _create "$name" "$1" "$2" "$3" "$record" "$token" "${@:6}" > "$log" 2>&1 || rc=$?
   if [ "$rc" -ne 0 ]; then
     cat "$log" >&2
     exit 1
   fi
+  # The start line, as the log has it: the network, the token and any MCP servers.
+  grep -E '^sandbox [^ ]+: network=' "$log" >&2 || true
   [ "${AGENT_TIMING:-0}" = "1" ] && grep '^timing:' "$log" >&2
   timing "sandbox ready"
+}
+
+# bounded SECONDS COMMAND...: run COMMAND (a program or a function) with the default
+# INT, TERM and HUP dispositions, which cleanup has set to ignored; stop it, and
+# what it started, with SIGKILL after SECONDS. The command's status, or 124.
+bounded() {
+  local limit="$1" pid kids tenths=0
+  shift
+  ( trap - INT TERM HUP; "$@" ) &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$tenths" -ge $((limit * 10)) ]; then
+      kids="$(pgrep -P "$pid" 2>/dev/null || true)"
+      kill -KILL "$pid" 2>/dev/null || true
+      # shellcheck disable=SC2086  # a list of PIDs
+      [ -z "$kids" ] || kill -KILL $kids 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      return 124
+    fi
+    sleep 0.1
+    tenths=$((tenths + 1))
+  done
+  wait "$pid"
 }
 
 # sbx mirrors each sandbox's branches into the host repository as
@@ -454,6 +524,202 @@ prune_refs() {  # prune_refs NAME: remove refs/sandboxes/NAME/*; prints how many
     n=$((n + 1))
   done <<< "$refs"
   echo "$n"
+}
+
+# What a run hands back: /tmp/agentctl-output/ in the sandbox, copied to
+# $log_dir/LABEL-HARNESS-STAMP.out/ on the host. Data only, never run. The sandbox
+# streams it as a tar archive (`sbx exec ... tar -cf -`), which the host reads with
+# a byte cap and a time limit and unpacks itself: regular files and folders only,
+# no absolute or `..` paths, into a fresh 0700 folder, files 0600. Anything else is
+# skipped with a warning. Over the cap, nothing is kept. A failure warns and leaves
+# the run's status alone.
+OUTPUT_MAX_BYTES=$((50 * 1024 * 1024))
+copy_output() {
+  local dest="$log_dir/$label-$harness-$stamp.out" staging rc=0 limit="${AGENT_OUTPUT_TIMEOUT:-120}"
+  [[ "$limit" =~ ^[0-9]{1,4}$ ]] || limit=120
+  staging="$(mktemp -d "$log_dir/.out.XXXXXX")" || { echo "warning: the run's output was not copied: no folder for it" >&2; return 0; }
+  chmod 700 "$staging"
+  python3 -I - "$name" "$staging" "$limit" "$OUTPUT_MAX_BYTES" <<'PYOUT' || rc=$?
+import os, posixpath, select, subprocess, sys, tarfile, tempfile, time
+
+name, root, limit, cap = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+deadline = time.monotonic() + limit
+
+class Fail(Exception):
+    pass
+
+def stream(args, out, most):
+    """Run `sbx exec NAME -- ARGS`; copy at most MOST bytes of its stdout to OUT."""
+    p = subprocess.Popen(["sbx", "exec", name, "--", *args], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        got = 0
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise Fail(f"it took longer than {limit} s")
+            ready, _, _ = select.select([p.stdout], [], [], left)
+            if not ready:
+                continue
+            chunk = os.read(p.stdout.fileno(), 65536)
+            if not chunk:
+                break
+            got += len(chunk)
+            if got > most:
+                raise Fail(f"it is over {cap // 2**20} MB")
+            out.write(chunk)
+        return p.wait(timeout=max(deadline - time.monotonic(), 0.1))
+    except subprocess.TimeoutExpired:
+        raise Fail(f"it took longer than {limit} s")
+    finally:
+        if p.poll() is None:
+            p.kill()          # SIGKILL: the caller ignores TERM, and so would sbx
+            p.wait()
+        p.stdout.close()
+
+class Sink:
+    def __init__(self):
+        self.data = b""
+    def write(self, b):
+        self.data += b
+
+try:
+    if stream(["test", "-d", "/tmp/agentctl-output"], Sink(), 4096) != 0:
+        sys.exit(3)                                   # the run left nothing
+    du = Sink()
+    if stream(["du", "-sk", "/tmp/agentctl-output"], du, 4096) == 0:
+        # What the sandbox says is only a first look; the cap below is what holds.
+        words = du.data.split()
+        if words and words[0].isdigit() and int(words[0]) * 1024 > cap:
+            raise Fail(f"it is {int(words[0]) // 1024} MB in the sandbox, over {cap // 2**20} MB")
+    with tempfile.TemporaryFile(dir=os.path.dirname(root)) as archive:
+        # Room for the tar headers of many small files on top of the content cap.
+        if stream(["tar", "-C", "/tmp/agentctl-output", "-cf", "-", "."], archive, 2 * cap) != 0:
+            raise Fail("tar in the sandbox failed")
+        archive.seek(0)
+        try:
+            members = tarfile.open(fileobj=archive, mode="r:").getmembers()
+        except tarfile.TarError as e:
+            raise Fail(f"not a tar archive: {e}")
+        keep, total = [], 0
+        for m in members:
+            path = posixpath.normpath(m.name)
+            if path == ".":
+                continue
+            if path.startswith("/") or path == ".." or path.startswith("../"):
+                print(f"warning: skipped {m.name!r} in the run's output: it points outside the folder", file=sys.stderr)
+            elif m.issparse() or not (m.isreg() or m.isdir()):
+                print(f"warning: skipped {path} in the run's output: not a regular file or folder", file=sys.stderr)
+            else:
+                total += m.size if m.isreg() else 0
+                if total > cap:
+                    raise Fail(f"it is over {cap // 2**20} MB")
+                keep.append((path, m))
+        # The same checks as tarfile's "data" filter and stricter (no links at all),
+        # done by hand so that any python3 applies them.
+        real_root = os.path.realpath(root)
+        for path, m in keep:
+            target = os.path.join(root, *path.split("/"))
+            parent = os.path.realpath(os.path.dirname(target))
+            if parent != real_root and not parent.startswith(real_root + os.sep):
+                raise Fail(f"{path} would land outside the folder")
+            os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+            if m.isdir():
+                os.makedirs(target, mode=0o700, exist_ok=True)
+                continue
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            with os.fdopen(fd, "wb") as out:
+                archive.seek(m.offset_data)     # an uncompressed archive: the content as is
+                left = m.size
+                while left:
+                    chunk = archive.read(min(left, 1 << 20))
+                    if not chunk:
+                        raise Fail(f"{path} is cut short")
+                    out.write(chunk)
+                    left -= len(chunk)
+        for top, dirs, files in os.walk(root):
+            for d in dirs:
+                os.chmod(os.path.join(top, d), 0o700)
+            for f in files:
+                os.chmod(os.path.join(top, f), 0o600)
+        os.chmod(root, 0o700)
+except (Fail, OSError) as e:
+    print(f"warning: the run's output was not copied: {e}", file=sys.stderr)
+    sys.exit(1)
+PYOUT
+  if [ "$rc" -ne 0 ]; then
+    rm -rf "$staging"
+    return 0
+  fi
+  if ! mv "$staging" "$dest"; then
+    rm -rf "$staging"
+    echo "warning: could not put the run's output at $dest" >&2
+    return 0
+  fi
+  json_note output "$dest"
+  echo "output: $dest"
+  return 0
+}
+
+# --json: the line is printed by json_wrapper, from what the run notes here.
+json_note() {  # json_note KEY VALUE
+  [ -n "${_AGENTCTL_JSON_RESULT:-}" ] || return 0
+  printf '%s=%s\n' "$1" "$2" >> "$_AGENTCTL_JSON_RESULT" || true
+}
+
+# `run --json`: the run itself goes on in a child whose stdout is this one's stderr,
+# so nothing it starts holds the caller's stdout open; this process keeps it, and
+# prints the one JSON line once the child has ended, however it ended: a refused
+# option or repository, a failed start, a signal. A signal is passed on to the child
+# and to what it is running in the foreground, so that its cleanup runs.
+json_wrapper() {
+  local result child status
+  result="$(mktemp)" || { echo '{"sandbox": null, "harness": null, "label": null, "token": null, "log": null, "output": null, "status": 1}'; exit 1; }
+  _AGENTCTL_JSON_RESULT="$result" bash "${BASH_SOURCE[0]}" run "$@" >&2 &
+  child=$!
+  # shellcheck disable=SC2329  # run by the traps
+  pass_on() {
+    local kids
+    kids="$(pgrep -P "$child" 2>/dev/null || true)"
+    kill -TERM "$child" 2>/dev/null || true
+    # shellcheck disable=SC2086  # a list of PIDs
+    [ -z "$kids" ] || kill -TERM $kids 2>/dev/null || true
+  }
+  trap pass_on INT TERM HUP
+  while :; do
+    if wait "$child"; then status=0; else status=$?; fi
+    # Above 128 may be a signal that interrupted the wait, not the child's status.
+    if [ "$status" -gt 128 ] && kill -0 "$child" 2>/dev/null; then continue; fi
+    break
+  done
+  trap '' INT TERM HUP
+  python3 -I - "$result" "$status" <<'PYJSON' || echo '{"sandbox": null, "harness": null, "label": null, "token": null, "log": null, "output": null, "status": 1}'
+import json, sys
+notes = {}
+with open(sys.argv[1]) as f:
+    for line in f:
+        key, _, value = line.rstrip("\n").partition("=")
+        notes[key] = value
+token = notes.get("token")
+print(json.dumps({"sandbox": notes.get("sandbox"), "harness": notes.get("harness"), "label": notes.get("label"),
+                  "token": None if token is None else token == "github", "log": notes.get("log"),
+                  "output": notes.get("output"), "status": int(sys.argv[2])}))
+PYJSON
+  rm -f "$result"
+  exit "$status"
+}
+
+# --no-token is only true if no github secret reaches the sandbox from elsewhere:
+# sbx injects secrets at its proxy, so the sandbox's environment cannot show all of
+# them. Fails closed: a github line that names no sandbox of the kit's is taken to
+# apply to every sandbox. The format of `sbx secret ls` is not verified.
+no_global_github_secret() {
+  local listing
+  listing="$(sbx secret ls 2>&1)" || die "cannot list the sbx secrets (sbx secret ls); --no-token needs to see that no github secret applies to every sandbox."
+  if printf '%s\n' "$listing" | grep -iwE 'github' | grep -vqE '(^|[[:space:]])ag-[^[:space:]]+'; then
+    printf '%s\n' "$listing" | sed 's/^/  /' >&2
+    die "sbx lists a github secret that may apply to every sandbox (above), so a run with --no-token would still get a GitHub credential through the proxy. Remove it (sbx secret rm), or run without --no-token."
+  fi
 }
 
 copy_tools() {  # copy_tools NAME: the kit's tools, unpacked by the agent user at /tmp/agentctl
@@ -624,11 +890,15 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
     # Internal: one sandbox, in a process of its own (see create).
     need_sbx
     repository
-    create "${2:?}" "${3:?}" "${4:?}" "${5:?}" "${6:?}"
+    create "${2:?}" "${3:?}" "${4:?}" "${5:?}" "${6:?}" "${7:?}" "${@:8}"
     ;;
   run)
     shift
+    if [ -z "${_AGENTCTL_JSON_RESULT:-}" ]; then
+      for arg in "$@"; do [ "$arg" != --json ] || json_wrapper "$@"; done
+    fi
     harness="claude"; network="base"; settings="$here/claude-settings.json"; label=run; prompt=""; mode="shell"
+    token_mode="github"; mcps=(); json=0
     while [ $# -gt 0 ]; do
       case "$1" in
         claude|codex|ollama) harness="$1" ;;
@@ -637,13 +907,33 @@ That removes ALL your existing sbx network rules on this Mac and stops running s
         --settings) settings="${2:?--settings needs a file}"; shift ;;
         --label) label="${2:?--label needs a name}"; shift ;;
         --prompt) prompt="${2?--prompt needs text}"; [ "$mode" = shell ] || conflict; mode="prompt"; shift ;;
+        --prompt-file)
+          prompt_file="${2:?--prompt-file needs a file}"; [ "$mode" = shell ] || conflict
+          [ -f "$prompt_file" ] && [ -r "$prompt_file" ] || die "cannot read the prompt file: $prompt_file"
+          # Exactly as the file has it, trailing newlines included.
+          prompt="$(cat -- "$prompt_file" && printf x)" || die "cannot read the prompt file: $prompt_file"
+          prompt="${prompt%x}"; mode="prompt"; shift ;;
+        --no-token) token_mode="none" ;;
+        --mcp)
+          valid_mcp "${2:?--mcp needs a name}"
+          case " ${mcps[*]-} " in *" $2 "*) ;; *) mcps+=("$2") ;; esac   # each once
+          shift ;;
+        --json) json=1 ;;
         --agent) [ "$mode" = shell ] || conflict; mode="agent" ;;
         -h|--help) usage_run ;;
         *) echo "unknown option: $1" >&2; usage_run ;;
       esac
       shift
     done
-    start "$harness" "$network" "$settings" "$label"
+    json_note harness "$harness"; json_note label "$label"; json_note token "$token_mode"
+    [ "$json" = 0 ] || [ "$mode" = prompt ] || die "--json needs --prompt or --prompt-file"
+    # A prompt that starts with - would be read by the harness as an option of its own
+    # (claude -p --dangerously-skip-permissions, say).
+    case "${prompt#"${prompt%%[![:space:]]*}"}" in
+      -*) die "a prompt may not start with -: the harness would read it as an option. Begin it with a word." ;;
+    esac
+    start "$harness" "$network" "$settings" "$label" "$token_mode" ${mcps[@]+"${mcps[@]}"}
+    collect_output=1
     case "$harness" in
       claude) agent_cmd="claude" ;;
       codex) agent_cmd="codex" ;;
