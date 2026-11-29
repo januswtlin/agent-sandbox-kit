@@ -51,7 +51,7 @@ Template（`--template`，檢查清單 A35）。已在 Mac 上看到（2026 年 
 
 - 對用 `sbx template save` 存的 template，`sbx create --clone` 是否接受 `--template` 加上 `--pull never`，以及對它沒有的 template 是否拒絕，而不是去拉取。
 - 它是否接受來自 registry 的 `IMAGE@sha256:...` 參照。
-- setup.md 做法的其餘部分：`sbx template load` 是否接受 `docker save` 寫出的 image（其中帶有 attestation manifest）。也還不知道從全新 sandbox 存下的基礎 image 裡有什麼：做法中要你在裡面找 credential（A35）。
+- 從全新 sandbox 存下的基礎 image 中，那些檔案裡有什麼：做法中要你在裡面找 credential（A35）。
 - 在照 setup.md 所述製作的 template 所建立的 sandbox 中，`doctor --inside` 的每項檢查是否都通過。
 
 `agentctl run --no-token` 已看過可以運作（第 1 節），但有些部分還沒看過：

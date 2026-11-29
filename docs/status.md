@@ -51,7 +51,7 @@ Templates (`--template`, checklist A35). Seen on the Mac (November 2026): `sbx c
 
 - That `sbx create --clone` takes `--template` with `--pull never` for a template saved with `sbx template save`, and refuses one it does not have rather than pulling it.
 - That it takes an `IMAGE@sha256:...` reference from a registry.
-- The rest of the recipe in setup.md: that `sbx template load` takes the image `docker save` writes (it carries an attestation manifest). Nor what a base saved from a fresh sandbox holds: the recipe has you look for credentials in it (A35).
+- What the files in a base saved from a fresh sandbox hold: the recipe has you look for credentials in them (A35).
 - That every `doctor --inside` check passes in a sandbox made from a template made as setup.md describes.
 
 `agentctl run --no-token`, seen working (section 1), has parts not yet seen:
