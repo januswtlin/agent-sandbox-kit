@@ -47,6 +47,12 @@ Harnesses:
 - The settings in `sandbox/codex-config.example.toml`.
 - Ollama: whether `localhost:11434` is the address a sandbox must use (it may be `host.docker.internal:11434`), and that the per-sandbox rule opens only that port.
 
+Templates (`--template`, checklist A35), not yet run on a Mac; the kit's tests use a stand-in for sbx:
+
+- That `sbx create --clone` takes `--template` (the sbx reference documents `-t, --template` for `sbx create`), and takes an `IMAGE@sha256:...` reference.
+- That a template in sbx's own store (`sbx template load`) is found by a reference with no host, and that one with no host is not looked up in a registry instead.
+- That every `doctor --inside` check passes in a sandbox made from a template built as setup.md describes.
+
 `agentctl run --no-token`, seen working (section 1), has parts not yet seen:
 
 - That git over https answers 401 without a credential, for a public repository too: GitHub's behaviour as known, not yet seen from a sandbox. An App installation token is expected to get 403 "Resource not accessible by integration" from `/user` (from memory, not verified); the check refuses that too, as it refuses every answer but 401.

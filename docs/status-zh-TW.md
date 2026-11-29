@@ -47,6 +47,12 @@ Harness：
 - `sandbox/codex-config.example.toml` 中的設定。
 - Ollama：sandbox 該用的位址是否為 `localhost:11434`（也可能是 `host.docker.internal:11434`），以及每個 sandbox 專用的規則是否只開那個 port。
 
+Template（`--template`，檢查清單 A35），尚未在 Mac 上執行過；kit 的測試用的是 sbx 的替身：
+
+- `sbx create --clone` 是否接受 `--template`（sbx 的參考文件為 `sbx create` 列出了 `-t, --template`），以及是否接受 `IMAGE@sha256:...` 參照。
+- 不含 host 的參照是否找得到 sbx 自己 store 裡的 template（`sbx template load`），而且不會改去 registry 查找。
+- 在照 setup.md 所述建置的 template 所建立的 sandbox 中，`doctor --inside` 的每項檢查是否都通過。
+
 `agentctl run --no-token` 已看過可以運作（第 1 節），但有些部分還沒看過：
 
 - git 走 https 在沒有 credential 時回應 401（public repo 也一樣）：這是目前所知 GitHub 的行為，還沒有從 sandbox 裡看過。App 的 installation token 對 `/user` 預期會得到 403「Resource not accessible by integration」（憑記憶，未驗證）；這種回應檢查一樣會拒絕，因為它拒絕 401 以外的所有回應。

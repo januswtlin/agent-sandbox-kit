@@ -270,6 +270,7 @@ Options, all optional and in any order after the harness:
 | `--no-token` | No GitHub credential in the sandbox at all; the kit checks that GitHub refuses whatever token the sandbox holds |
 | `--mcp NAME` | Attach the host MCP server NAME, registered with `sbx mcp add`. May be given more than once |
 | `--json` | Only with `--prompt` or `--prompt-file`: one JSON line on stdout at the end, everything else on stderr |
+| `--template IMAGE` | Start the sandbox from IMAGE instead of the harness's default image (`sbx create --template`); see **Templates** below. An image from a registry must be pinned by digest |
 
 An unattended run:
 
@@ -284,6 +285,29 @@ For a long prompt, put it in a file on the Mac and use `--prompt-file FILE`. The
 **Without a token.** A run that needs nothing from GitHub can go without one: `--no-token`. It means no GitHub secret from the kit: the kit does not set its `github` secret for the sandbox and writes no token helper, so the sbx proxy has nothing of the kit's to swap in. The App's id and key are not needed for it. sbx adds secrets at its proxy, outside the sandbox, so a `github` secret set in sbx for every sandbox would still reach it. Before it creates the sandbox, the kit therefore reads `sbx secret ls` and refuses `--no-token` while it lists a `github` secret that names none of the kit's sandboxes (`ag-...`), or when it cannot list the secrets at all. The format of that listing is not verified yet, so the check fails closed. The line that names the sandbox, on the terminal and in the log, says `token=none` (`token=app` with the token). As a second layer, after the network probes the kit asks GitHub from a login shell in the sandbox (`sandbox/github-probe.sh`, through `sbx exec`): `https://api.github.com/user`, and `git-receive-pack` of the run's repository as git over https asks for it, each once with no Authorization header and once with each of `GH_TOKEN` and `GITHUB_TOKEN` that is set (sbx sets a `GH_TOKEN` placeholder with nothing behind it in every sandbox). It starts only if every answer is HTTP 401: a 2xx means a credential is behind the request, and any other answer confirms nothing, so both stop the run. The probe sees the environment of `sbx exec`; that the agent's own process (`sbx run`) gets the same is not verified yet (checklist A32). The agent can still read a public repository; it cannot push. `agentctl check` and `agentctl github-check` always use the token.
 
 **MCP servers.** `--mcp NAME`, given once per server, attaches an MCP server you registered on the Mac with `sbx mcp add`: the kit passes `--static-mcp NAME` to `sbx create`, which takes it (seen with sbx v0.54.1). A name is a-z, 0-9 and `-`, at most 40 characters. An MCP server given with `--mcp` runs on the Mac, outside the sandbox, with your rights and with whatever credentials it holds itself, which `--no-token` does not touch: whatever its tools can do, the agent can do through them. Attach only a server whose every tool you would let the agent use.
+
+**Templates.** By default a sandbox starts from the image sbx has for the harness, and a project's tools (Node and npm, for example) are installed again in every run. `--template IMAGE` starts it from an image of your own, with them already in it. The kit passes `--template IMAGE` to `sbx create`; everything else stays as it is: clone mode, the network rules and their probe, the token or `--no-token`, the deny rules. The start line names it (`template=IMAGE`).
+
+What an image holds runs in every sandbox made from it, next to the agent token, so treat it as code you install:
+
+- Build it from a Dockerfile you have read, `FROM` the image sbx uses for that harness by default, so that the harness and the user account sbx expects are in it. Use the same variant as the default (with or without `-docker`). Do not save a sandbox an agent has worked in as a template (`sbx template save`): whatever the run left behind would carry over into every later run, which a fresh sandbox per run exists to prevent.
+- Put no credential in it, not even for the build: whatever the build had, every sandbox has.
+- An image from a registry (a reference that starts with a host, such as `docker.io/OWNER/NAME`) must be given by digest, `IMAGE@sha256:...`: whoever can push to that repository can move a tag to other content. The kit refuses a tag. sbx pulls templates from a registry itself; it does not use the image store of Docker Desktop. A reference with no host names a template in sbx's own store on this Mac, which only you can put there (`sbx template load FILE.tar`), and may be given by tag.
+- Choose the template on the Mac, in the command or the tool that runs `agentctl run`, never from a file in the repository: nothing in the repository may widen what a sandbox has.
+- Before you use a new template for agents, run `agentctl check HARNESS --template IMAGE` (checklist A35): the boundary checks, from inside a sandbox made from it.
+
+An example for a project with Node, which keeps npm's cache in the image so that `npm ci --offline` needs no registry while the lockfile has not changed:
+
+```dockerfile
+FROM docker/sandbox-templates:claude-code
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends nodejs npm && rm -rf /var/lib/apt/lists/*
+USER agent
+COPY --chown=agent package.json package-lock.json /tmp/deps/
+RUN cd /tmp/deps && npm ci --ignore-scripts && rm -rf /tmp/deps
+```
+
+The image's name, the package names and the user (`agent` here) are placeholders: check them against the image sbx uses on your Mac. Rebuild it when the lockfile changes.
 
 **Files handed back.** Whatever a run leaves in `/tmp/agentctl-output/` in the sandbox is copied to the Mac when the run ends, in any mode, before the sandbox is removed. It goes to `~/.local/state/agent-sandbox-kit/logs/OWNER/NAME/LABEL-HARNESS-STAMP.out/`, next to the run's log, and the run prints `output: <path>`. The copy is data, and nothing runs it. The sandbox sends the folder as a tar archive on the output of `sbx exec NAME -- tar -C /tmp/agentctl-output -cf - .`, and the kit unpacks it on the Mac itself, so `sbx` writes nothing on the Mac: only regular files and folders, never a path that is absolute or contains `..`, into a new folder only you can read (mode 700), every file mode 600. Anything else in the archive, a symbolic or hard link or a device for example, is skipped with a warning. The output may be at most 50 MB: the kit asks the sandbox's `du` first, and counts the bytes as they arrive, which is what holds; over the cap, nothing is kept. The copy may take at most 120 seconds (`AGENT_OUTPUT_TIMEOUT`), and a signal during it, or during the removal that follows, does not stop the removal. The removal itself may take at most 120 seconds (`AGENT_RM_TIMEOUT`); if it takes longer it is stopped, with a warning to run `agentctl clean`. A failed copy is a warning and does not change the run's exit status. When the folder does not exist in the sandbox, nothing is copied. The sandbox still holds its token while the copy runs: the kit knows no sbx command that takes a secret away from a running sandbox.
 

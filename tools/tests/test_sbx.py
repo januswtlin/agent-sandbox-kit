@@ -626,6 +626,47 @@ class RunOptionTests(unittest.TestCase):
         _, calls = self.agentctl("run", "--prompt", "x")
         self.assertNotIn("--static-mcp", [c for c in calls if c.startswith("create")][-1])
 
+    DIGEST = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+    def test_a_template_reaches_create_and_the_start_line(self):
+        for ref in ("docker.io/acme/agent-node@" + self.DIGEST, "agent-node:v1", "localhost:5000/n@" + self.DIGEST):
+            with self.subTest(ref=ref):
+                self.log.unlink(missing_ok=True)
+                run, calls = self.agentctl("run", "--template", ref, "--mcp", "a1", "--prompt", "x")
+                self.assertEqual(run.returncode, 0, run.stderr)
+                create = next(c for c in calls if c.startswith("create"))
+                self.assertIn(f"--template {ref} --static-mcp a1 claude .", create)
+                self.assertIn(f"template={ref}", run.stderr)
+
+    def test_without_a_template_create_uses_the_harness_default(self):
+        run, calls = self.agentctl("run", "--prompt", "x", AGENT_RUN_TEMPLATE="agent-node:v1")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertNotIn("--template", next(c for c in calls if c.startswith("create")))
+        self.assertNotIn("template=", run.stderr)
+
+    def test_a_template_from_a_registry_must_be_pinned_by_digest(self):
+        for bad in ("docker.io/acme/agent-node:v1", "ghcr.io/acme/n", "localhost:5000/n:latest",
+                    "docker.io/acme/n@sha256:abc"):
+            with self.subTest(bad=bad):
+                run, calls = self.agentctl("run", "--template", bad, "--prompt", "x")
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("pinned by digest", run.stderr)
+                self.assertNotIn("create", self.verbs(calls))
+
+    def test_bad_template_references_are_refused_before_anything_is_created(self):
+        for bad in ("-x", "Agent", "a b", "a;rm", "a$(id)", "local@" + self.DIGEST, "x" * 256, ""):
+            with self.subTest(bad=bad):
+                run, calls = self.agentctl("run", "--template", bad, "--prompt", "x")
+                self.assertNotEqual(run.returncode, 0)
+                self.assertNotIn("create", self.verbs(calls))
+
+    def test_check_runs_the_boundary_checks_in_a_template(self):
+        run, calls = self.agentctl("check", "codex", "--template", "agent-node:v1")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("--template agent-node:v1 codex .", next(c for c in calls if c.startswith("create")))
+        run, calls = self.agentctl("check", "--template", "docker.io/acme/n:v1")
+        self.assertNotEqual(run.returncode, 0)
+
     def test_bad_mcp_names_are_refused_before_anything_is_created(self):
         for bad in ("Host", "-x", "a b", "a/b", "x" * 41, "a;rm", ""):
             with self.subTest(bad=bad):

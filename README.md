@@ -31,7 +31,7 @@ All commands go through the `agentctl` launcher.
 
 `agentctl clean` removes sandboxes that runs of the current repository left behind (killed, or the Mac restarted), when none is active. Two more are for admins: `agentctl rulesets [OWNER/REPO] [--main-merge]` applies the suggested GitHub rulesets (`--main-merge` also stops the agent token from merging), and `agentctl version` prints the installed version.
 
-Useful `run` options: `--agent` (start the agent instead of a shell), `--build-network` (also allow package registries), `--settings FILE` (Claude Code deny rules), `--label NAME`, `--prompt TEXT`, `--prompt-file FILE`, `--no-token` (no GitHub token in the sandbox at all), `--mcp NAME` (attach a host MCP server registered with `sbx mcp add`), `--json` (one JSON line on stdout at the end of an unattended run).
+Useful `run` options: `--agent` (start the agent instead of a shell), `--build-network` (also allow package registries), `--settings FILE` (Claude Code deny rules), `--label NAME`, `--prompt TEXT`, `--prompt-file FILE`, `--no-token` (no GitHub token in the sandbox at all), `--mcp NAME` (attach a host MCP server registered with `sbx mcp add`), `--json` (one JSON line on stdout at the end of an unattended run), `--template IMAGE` (start from your own image, pinned by digest when it comes from a registry).
 
 ## Install
 
