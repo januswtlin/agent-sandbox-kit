@@ -15,6 +15,7 @@ On one Mac with Docker Sandboxes (sbx) v0.54.1, November 2026. One machine is no
 | The agent GitHub App | The host mints a one-hour installation token. A repository the App is not installed on gives HTTP 404. An App created with "Only on this account" can be installed only on the account that owns it. |
 | `agentctl run` | A fresh clone-mode sandbox each time. The host repository is read-only at `/run/sandbox/source`. A shell opens by default, and the run prints the agent start command and the command for a second terminal. A start that fails partway leaves no sandbox. A sandbox left by an earlier run is reported on the next one. |
 | The token in the sandbox | The sbx proxy runs the host helper. `GH_TOKEN` in the VM is a placeholder: it has the shape of a real token (`ghs_`, 40 characters), but it matches none of the tokens the helper handed out. |
+| `--no-token` and sbx's `GH_TOKEN` | sbx sets a 40-character `GH_TOKEN` placeholder in every Claude Code sandbox, even when no `github` secret exists (`sbx secret ls` listed only `anthropic` and `openai`, global). Nothing is behind it: from such a sandbox, `api.github.com/user` and `/user/repos` answered HTTP 401 to it. The old check refused `--no-token` whenever `GH_TOKEN` was set, so every such run was refused; it now asks GitHub instead (section 2). |
 | The network | github.com answers through the proxy. example.com and registry.npmjs.org are refused through the proxy. A direct connection around the proxy, to example.com or 1.1.1.1, is cut during the TLS handshake. |
 | `agentctl check` | Every `doctor --inside` check passes: no private host folder, a read-only host repository, no SSH or cloud credentials, no forwarded SSH agent, a placeholder token, blocked egress. |
 | The token on GitHub (`agentctl github-check`) | On a throwaway public repository with the three rulesets active. The agent token pushes a branch, so the proxy swaps the placeholder for the real token. It cannot push a workflow file, set a commit status, change a repository setting, list secrets, or see any other repository. |
@@ -48,7 +49,7 @@ Harnesses:
 `agentctl run` options, added after the runs above and not yet seen on a Mac:
 
 - `--prompt-file FILE`.
-- `--no-token`: that the sandbox then has no `GH_TOKEN` at all, that sbx sets none for a reason of its own, and the format of `sbx secret ls`, which the kit reads to refuse `--no-token` while a `github` secret applies to every sandbox (A32).
+- `--no-token`: the check that calls GitHub from inside the sandbox, which accepts only HTTP 401 for a request with no token and for each of `GH_TOKEN` and `GITHUB_TOKEN` that is set; and the format of `sbx secret ls`, which the kit reads to refuse `--no-token` while a `github` secret applies to every sandbox (A32).
 - `--mcp NAME`: that `sbx create` takes `--static-mcp NAME`, as Docker documents for `sbx run`. The gateway itself was seen working with `--static-mcp` (section 1).
 - Files handed back from `/tmp/agentctl-output/`: that `sbx exec` passes the binary output of `tar` unchanged (A33). The kit unpacks the archive itself. Whether sbx can take a secret away from a running sandbox, so that the copy runs without the token, is not known; the kit does not try.
 - `--json`.

@@ -39,9 +39,10 @@
 #   ~/.config/agent-app/app-id      (one line: the App ID)
 #   ~/.config/agent-app/key.pem     (chmod 600)
 #
-# With --no-token the sandbox gets no GitHub credential at all, not even the
-# placeholder. Whatever a run leaves in /tmp/agentctl-output/ in the sandbox is
-# copied to the host, as data, before the sandbox is removed.
+# With --no-token the sandbox gets no GitHub credential at all: the kit checks that
+# GitHub refuses any token the sandbox holds. Whatever a run leaves in
+# /tmp/agentctl-output/ in the sandbox is copied to the host, as data, before the
+# sandbox is removed.
 #
 # Run on a Mac with sbx v0.54.1 (November 2026); docs/status.md says what has been
 # seen working and what not. Run docs/checklist.md after setup.
@@ -212,6 +213,44 @@ probe_all() {  # probe_all NAME SPEC... -> "INDEX<TAB>RESULT" per SPEC; RESULT: 
     i=0; for s; do i=$((i + 1)); [ -s "$d/$i" ] && printf "%s\t%s\n" "$i" "$(cat "$d/$i")"; done
     rm -rf "$d"' agentctl-probe "$@" 2>/dev/null || true
 }
+github_probe() {  # github_probe NAME -> "KEY<TAB>RESULT" for bare, GH_TOKEN and GITHUB_TOKEN
+  # From a login shell in the sandbox, so it sees the environment the agent gets:
+  # api.github.com/user through the proxy, once with no Authorization header and once
+  # with each of GH_TOKEN and GITHUB_TOKEN that is set. RESULT is the HTTP code (000
+  # when nothing answered), "unset" for a variable that is not set, or NOCURL. The
+  # header goes to curl on its standard input, so no token is on a command line,
+  # and only the code is printed, never a token.
+  # shellcheck disable=SC2016  # expanded by the shell inside the sandbox
+  sbx exec "$1" -- sh -lc '
+    if ! command -v curl >/dev/null 2>&1; then printf "bare\tNOCURL\n"; exit 0; fi
+    code() { c="$(curl -sS -o /dev/null -m 10 -w "%{http_code}" "$@" https://api.github.com/user 2>/dev/null)" || c=000; printf "%s" "${c:-000}"; }
+    with() { if [ -z "$2" ]; then printf "%s\tunset\n" "$1"; else printf "%s\t%s\n" "$1" "$(printf "Authorization: Bearer %s\n" "$2" | code -H @-)"; fi; }
+    printf "bare\t%s\n" "$(code)"
+    with GH_TOKEN "${GH_TOKEN:-}"
+    with GITHUB_TOKEN "${GITHUB_TOKEN:-}"' agentctl-ghprobe 2>/dev/null || true
+}
+verify_no_github_credential() {  # verify_no_github_credential NAME
+  # Only 401 from GitHub shows there is no credential: 2xx means one is behind the
+  # request, and anything else (no answer, 5xx, 403...) shows nothing either way.
+  local line key value bare="" gh="" ghs="" what
+  while IFS= read -r line; do
+    key="${line%%$'\t'*}"; value="${line#*$'\t'}"
+    case "$key" in
+      bare) [ -z "$bare" ] || die "the GitHub probe of sandbox $1 answered twice; not starting."; bare="$value" ;;
+      GH_TOKEN) [ -z "$gh" ] || die "the GitHub probe of sandbox $1 answered twice; not starting."; gh="$value" ;;
+      GITHUB_TOKEN) [ -z "$ghs" ] || die "the GitHub probe of sandbox $1 answered twice; not starting."; ghs="$value" ;;
+    esac
+  done < <(github_probe "$1")
+  for what in "bare:$bare" "GH_TOKEN:$gh" "GITHUB_TOKEN:$ghs"; do
+    key="${what%%:*}"; value="${what#*:}"
+    case "$key:$value" in
+      GH_TOKEN:unset|GITHUB_TOKEN:unset|*:401) ;;
+      bare:2??) die "sandbox $1 was started without a token, but GitHub accepts a request from it that carries no credential: the proxy adds one on its own. Look for a github secret set for every sandbox: sbx secret ls" ;;
+      *:2??) die "sandbox $1 was started without a token, but GitHub accepts its $key: a GitHub credential is behind it. Look for a github secret set for every sandbox: sbx secret ls" ;;
+      *) die "cannot confirm that sandbox $1 has no GitHub credential: api.github.com/user answered ${value:-nothing} (${key/bare/no Authorization header}), not 401." ;;
+    esac
+  done
+}
 verify_network() {  # verify_network NAME NETWORK
   local specs=() results=() line idx value i spec url result n
   cannot_check() {
@@ -371,13 +410,12 @@ create() {  # create NAME HARNESS NETWORK SETTINGS_FILE RECORD TOKEN [MCP...]
     secret_pid=""
     timing "sbx secret set (runs the token helper)"
   else
-    # Nothing of the kit's sets one; this catches one sbx sets anyway, for example
-    # from a github secret set for every sandbox. The environment of a login shell;
-    # only lines that set the variables count, so a profile's noise cannot hide one.
-    env_listing="$(sbx exec "$1" -- sh -lc env 2>/dev/null)" || die "cannot check sandbox $1 for a GitHub token."
-    found="$(printf '%s\n' "$env_listing" | grep -E '^(GH_TOKEN|GITHUB_TOKEN)=.' || true)"
-    [ -z "$found" ] || die "sandbox $1 has GH_TOKEN or GITHUB_TOKEN set although it was started without a token. Look for a github secret set for every sandbox: sbx secret ls"
-    timing "no token in the sandbox"
+    # Nothing of the kit's sets a credential; this catches one that reaches the
+    # sandbox anyway, for example from a github secret set for every sandbox. sbx sets
+    # a GH_TOKEN placeholder in every sandbox even then (seen on v0.54.1), so what
+    # counts is whether GitHub accepts it, not whether it is set.
+    verify_no_github_credential "$1"
+    timing "no GitHub credential in the sandbox"
   fi
   if [ -n "$settings_pid" ]; then
     wait "$settings_pid" || { settings_pid=""; die "could not copy the Claude Code settings into sandbox $1."; }

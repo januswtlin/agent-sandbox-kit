@@ -16,7 +16,9 @@ ROOT = Path(__file__).resolve().parents[2]
 # SBX_FAIL names one subcommand that fails (or `reset`); SBX_POLICY: a file holding the policy state.
 # SBX_OUTPUT: a host folder that stands for the sandbox's /tmp/agentctl-output/ (SBX_OUTPUT_FAIL=1:
 # its tar fails; SBX_OUTPUT_HANG=N: its tar hangs N s; SBX_OUTPUT_TAR: a file sent in its place;
-# SBX_DU: what du says); SBX_ENV_TOKEN: a GH_TOKEN the sandbox's environment shows;
+# SBX_DU: what du says); SBX_ENV_TOKEN: a GH_TOKEN the sandbox's environment shows, and
+# the GitHub probe answers SBX_GH_PROBE (default 401) for it and SBX_GH_BARE (default 401)
+# for the request with no Authorization header (SBX_GH_SILENT=1: the probe prints nothing);
 # SBX_SECRETS: what `secret ls` prints; SBX_SLOW_RUN=N: `run` takes N s; SBX_RM_HANG=N: `rm` hangs N s.
 FAKE_SBX = r"""#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$SBX_LOG"
@@ -61,8 +63,11 @@ fi
 if [ "$1" = exec ] && [ "$3" = -- ] && [ "$4" = test ] && [ "${6:-}" = /tmp/agentctl-output ]; then
   [ -n "${SBX_OUTPUT:-}" ]; exit $?
 fi
-if [ "$1" = exec ] && [ "$3 $4 $5 $6" = "-- sh -lc env" ]; then
-  echo "PATH=/usr/bin"; [ -n "${SBX_ENV_TOKEN:-}" ] && echo "GH_TOKEN=$SBX_ENV_TOKEN"; exit 0
+if [ "$1" = exec ] && [ "${*: -1}" = agentctl-ghprobe ]; then
+  [ -n "${SBX_GH_SILENT:-}" ] && exit 1
+  printf 'bare\t%s\n' "${SBX_GH_BARE:-401}"
+  if [ -n "${SBX_ENV_TOKEN:-}" ]; then printf 'GH_TOKEN\t%s\n' "${SBX_GH_PROBE:-401}"; else printf 'GH_TOKEN\tunset\n'; fi
+  printf 'GITHUB_TOKEN\tunset\n'; exit 0
 fi
 case "$1" in
   ls) [ "${SBX_FAIL:-}" = ls ] && exit 1; [ -n "${SBX_LIST:-}" ] && printf '%s\n' $SBX_LIST; exit 0 ;;
@@ -548,7 +553,8 @@ class RunOptionTests(unittest.TestCase):
         self.assertIn("token=none", run.stderr)
         log = Path(run.stdout.split("log: ")[1].split()[0])
         self.assertIn("token=none", log.read_text())
-        self.assertIn(f"exec {self.name(calls)} -- sh -lc env", calls)
+        self.assertTrue(any(c.startswith(f"exec {self.name(calls)} -- sh -lc ") for c in calls))
+        self.assertTrue(any(c.endswith(" agentctl-ghprobe") for c in calls))    # the GitHub probe
         self.assertEqual(self.verbs(calls)[-1], "rm")
 
     def test_with_a_token_the_start_line_says_so(self):
@@ -556,10 +562,37 @@ class RunOptionTests(unittest.TestCase):
         self.assertIn("token=app", run.stderr)
         self.assertIn("secret", self.verbs(calls))
 
-    def test_no_token_stops_when_the_sandbox_shows_a_github_token_anyway(self):
-        run, calls = self.agentctl("run", "--no-token", "--prompt", "x", SBX_ENV_TOKEN="ghs_placeholder")
+    def test_no_token_runs_with_a_placeholder_github_refuses(self):
+        # sbx sets a GH_TOKEN placeholder in every sandbox; being set is no reason to stop.
+        run, calls = self.agentctl("run", "--no-token", "--prompt", "x", SBX_ENV_TOKEN="p" * 40, SBX_GH_PROBE="401")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("run", self.verbs(calls))
+        self.assertNotIn("p" * 40, run.stderr + run.stdout)
+
+    def test_no_token_stops_when_github_accepts_the_sandboxs_token(self):
+        run, calls = self.agentctl("run", "--no-token", "--prompt", "x", SBX_ENV_TOKEN="ghs_x", SBX_GH_PROBE="200")
         self.assertNotEqual(run.returncode, 0)
-        self.assertIn("GH_TOKEN", run.stderr)
+        self.assertIn("GitHub accepts its GH_TOKEN", run.stderr)
+        self.assertIn("sbx secret ls", run.stderr)
+        self.assertNotIn("ghs_x", run.stderr)
+        self.assertNotIn("run", self.verbs(calls))
+        self.assertEqual(self.verbs(calls)[-1], "rm")
+
+    def test_no_token_stops_when_it_cannot_confirm_there_is_no_credential(self):
+        for env in ({"SBX_ENV_TOKEN": "p", "SBX_GH_PROBE": "000"}, {"SBX_ENV_TOKEN": "p", "SBX_GH_PROBE": "503"},
+                    {"SBX_GH_BARE": "000"}, {"SBX_GH_BARE": "NOCURL"}, {"SBX_ENV_TOKEN": "p", "SBX_GH_SILENT": "1"}):
+            with self.subTest(env=env):
+                self.log.unlink(missing_ok=True)
+                run, calls = self.agentctl("run", "--no-token", "--prompt", "x", **env)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("cannot confirm that sandbox", run.stderr)
+                self.assertNotIn("run", self.verbs(calls))
+                self.assertEqual(self.verbs(calls)[-1], "rm")
+
+    def test_no_token_stops_when_a_request_without_a_token_is_accepted(self):
+        run, calls = self.agentctl("run", "--no-token", "--prompt", "x", SBX_ENV_TOKEN="p", SBX_GH_BARE="200")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("the proxy adds one on its own", run.stderr)
         self.assertNotIn("run", self.verbs(calls))
         self.assertEqual(self.verbs(calls)[-1], "rm")
 

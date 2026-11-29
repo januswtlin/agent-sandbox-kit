@@ -267,7 +267,7 @@ agentctl run
 | `--label NAME` | 這次執行的名稱（a-z、0-9、`-`；最多 20 個字元），是 sandbox 名稱的一部分 |
 | `--prompt TEXT` | 無人值守執行：agent 取得這段 prompt，結束時 sandbox 即被移除。不可與 `--agent` 同時使用 |
 | `--prompt-file FILE` | 和 `--prompt` 相同，但 prompt 從 Mac 上的 FILE 讀取。不可與 `--prompt` 或 `--agent` 同時使用 |
-| `--no-token` | sandbox 裡完全沒有 GitHub token，連 placeholder 也沒有 |
+| `--no-token` | sandbox 裡完全沒有 GitHub credential；kit 會確認 GitHub 拒絕 sandbox 持有的任何 token |
 | `--mcp NAME` | 接上用 `sbx mcp add` 登記過、名為 NAME 的 host MCP server。可以給多次 |
 | `--json` | 只能搭配 `--prompt` 或 `--prompt-file`：結束時在 stdout 印出一行 JSON，其餘輸出都到 stderr |
 
@@ -281,7 +281,7 @@ agentctl run --prompt "Reply with the single word ok and stop."
 
 prompt 很長時，把它放進 Mac 上的一個檔案，改用 `--prompt-file FILE`。agent 拿到的檔案內容，和用 `--prompt` 給同樣文字時完全一樣，是同一個參數。檔案不存在或無法讀取時，在建立任何東西之前就會拒絕。不論來自哪個選項，第一個非空白字元是 `-` 的 prompt 都會被拒絕：harness 會把它當成自己的選項。
 
-**不帶 token。** 不需要 GitHub 任何東西的執行，可以完全不帶 token：`--no-token`。它的意思是 kit 不提供 GitHub secret：kit 不會為 sandbox 設定它的 `github` secret，也不寫 token helper，所以 sbx proxy 沒有 kit 的東西可以替換，sandbox 裡應該也沒有 `GH_TOKEN`，連 placeholder 都沒有。這樣的執行不需要 App 的 id 和 key。sbx 是在 sandbox 之外、在它的 proxy 加上 secret，所以在 sbx 中對所有 sandbox 設定的 `github` secret 仍然會送進來。因此 kit 在建立 sandbox 之前會讀取 `sbx secret ls`，只要它列出一個沒有指名任何 kit sandbox（`ag-...`）的 `github` secret，或根本無法列出 secret，就拒絕 `--no-token`。這份清單的格式還沒驗證，所以這項檢查在無法判斷時一律拒絕。在終端機和 log 中標出 sandbox 名稱的那一行會寫 `token=none`（帶 token 時是 `token=app`）。作為第二層，網路探測之後，kit 會列出 sandbox 裡 login shell 的環境變數，只要 `GH_TOKEN` 或 `GITHUB_TOKEN` 有值就停止。沒有 secret 時 sbx 是否真的不設定任何 token，還沒驗證（checklist A32）。agent 仍然可以讀取 public repo，但不能 push。`agentctl check` 和 `agentctl github-check` 一律使用 token。
+**不帶 token。** 不需要 GitHub 任何東西的執行，可以完全不帶 token：`--no-token`。它的意思是 kit 不提供 GitHub secret：kit 不會為 sandbox 設定它的 `github` secret，也不寫 token helper，所以 sbx proxy 沒有 kit 的東西可以替換。這樣的執行不需要 App 的 id 和 key。sbx 是在 sandbox 之外、在它的 proxy 加上 secret，所以在 sbx 中對所有 sandbox 設定的 `github` secret 仍然會送進來。因此 kit 在建立 sandbox 之前會讀取 `sbx secret ls`，只要它列出一個沒有指名任何 kit sandbox（`ag-...`）的 `github` secret，或根本無法列出 secret，就拒絕 `--no-token`。這份清單的格式還沒驗證，所以這項檢查在無法判斷時一律拒絕。在終端機和 log 中標出 sandbox 名稱的那一行會寫 `token=none`（帶 token 時是 `token=app`）。作為第二層，網路探測之後，kit 會在 sandbox 裡的 login shell 呼叫 `https://api.github.com/user`，一次不帶 Authorization header，再對 `GH_TOKEN` 和 `GITHUB_TOKEN` 中每個有值的變數各呼叫一次（sbx 會在每個 sandbox 設定一個背後什麼都沒有的 `GH_TOKEN` placeholder），只有每個回應都是 HTTP 401 才啟動：2xx 表示 request 背後有 credential，其他回應則什麼都無法確認，兩者都會停止執行。agent 仍然可以讀取 public repo，但不能 push。`agentctl check` 和 `agentctl github-check` 一律使用 token。
 
 **MCP server。** `--mcp NAME` 每個 server 給一次，會接上你在 Mac 上用 `sbx mcp add` 登記過的 MCP server：kit 會把 `--static-mcp NAME` 傳給 `sbx create`。Docker 的文件記載的是 `sbx run` 的這個旗標；`sbx create` 是否接受它，還沒驗證。名稱只能用 a-z、0-9 和 `-`，最多 40 個字元。用 `--mcp` 給的 MCP server 在 sandbox 之外、在 Mac 上執行，使用你的權限以及它自己持有的 credential，`--no-token` 不會影響這些：它的工具能做的事，agent 都能透過它們做到。只接上你願意讓 agent 使用其每一個工具的 server。
 

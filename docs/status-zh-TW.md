@@ -15,6 +15,7 @@
 | agent GitHub App | host 會發出有效一小時的 installation token。App 沒有安裝的 repo 會得到 HTTP 404。以「Only on this account」建立的 App，只能安裝在擁有它的帳號上。 |
 | `agentctl run` | 每次都是全新的 clone 模式 sandbox。host 的 repo 以唯讀方式掛在 `/run/sandbox/source`。預設開啟 shell，並印出啟動 agent 的指令與開第二個終端機的指令。啟動中途失敗不會留下 sandbox。先前執行留下的 sandbox 會在下一次執行時列出。 |
 | sandbox 中的 token | sbx proxy 會執行 host 上的 helper。VM 中的 `GH_TOKEN` 是 placeholder：外觀和真的 token 一樣（`ghs_`，40 個字元），但不符合 helper 交出去的任何一個 token。 |
+| `--no-token` 與 sbx 的 `GH_TOKEN` | sbx 會在每個 Claude Code sandbox 裡設定一個 40 個字元的 `GH_TOKEN` placeholder，即使根本沒有 `github` secret 也一樣（`sbx secret ls` 只列出 `anthropic` 和 `openai`，都是 global）。它背後什麼都沒有：在這樣的 sandbox 裡，`api.github.com/user` 和 `/user/repos` 對它都回應 HTTP 401。舊的檢查只要 `GH_TOKEN` 有值就拒絕 `--no-token`，所以這種執行每次都被拒絕；現在改成直接問 GitHub（第 2 節）。 |
 | 網路 | github.com 透過 proxy 有回應。example.com 與 registry.npmjs.org 透過 proxy 被拒絕。繞過 proxy 直接連到 example.com 或 1.1.1.1，會在 TLS 交握時被切斷。 |
 | `agentctl check` | `doctor --inside` 的每一項都通過：看不到 host 的私人資料夾、host 的 repo 是唯讀的、沒有 SSH 或雲端憑證、沒有轉送的 SSH agent、token 是 placeholder、對外連線被封鎖。 |
 | GitHub 上的 token（`agentctl github-check`） | 在一個套用了三個 ruleset 的拋棄式 public repo 上。agent token 可以 push branch，所以 proxy 會把 placeholder 換成真的 token。它不能 push workflow 檔、設定 commit status、更改 repo 設定、列出 secret，也看不到其他 repo。 |
@@ -48,7 +49,7 @@ Harness：
 `agentctl run` 的選項，在上述執行之後才加入，還沒在 Mac 上看過：
 
 - `--prompt-file FILE`。
-- `--no-token`：sandbox 裡是否真的完全沒有 `GH_TOKEN`、sbx 會不會因為自己的原因設定一個，以及 `sbx secret ls` 的格式；kit 讀取它，以便在有 `github` secret 對所有 sandbox 生效時拒絕 `--no-token`（A32）。
+- `--no-token`：在 sandbox 內呼叫 GitHub 的檢查，對不帶 token 的 request，以及對 `GH_TOKEN` 和 `GITHUB_TOKEN` 中每個有值的變數，只接受 HTTP 401；以及 `sbx secret ls` 的格式；kit 讀取它，以便在有 `github` secret 對所有 sandbox 生效時拒絕 `--no-token`（A32）。
 - `--mcp NAME`：`sbx create` 是否接受 `--static-mcp NAME`，如同 Docker 對 `sbx run` 的記載。gateway 本身已看過可以搭配 `--static-mcp` 運作（第 1 節）。
 - 從 `/tmp/agentctl-output/` 交回的檔案：`sbx exec` 是否原封不動地傳遞 `tar` 的二進位輸出（A33）。archive 由 kit 自己解開。sbx 能否從執行中的 sandbox 收回 secret，讓複製在沒有 token 的情況下進行，目前不知道；kit 沒有嘗試。
 - `--json`。
