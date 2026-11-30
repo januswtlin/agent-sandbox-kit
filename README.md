@@ -62,7 +62,7 @@ Before this works you also need Docker Sandboxes and your own agent GitHub App. 
 
 ## Status
 
-Install, `agentctl setup`, `agentctl run` and `agentctl check` have run on one Mac with Docker Sandboxes v0.54.1 (November 2026): the sandbox boundary, the network allowlist and the placeholder token behaved as designed. What the token can do on GitHub, the rulesets, long runs and most harness paths are not verified yet. [docs/status.md](docs/status.md) has the details. Treat a control as unproven on your machine until you have run [docs/checklist.md](docs/checklist.md) there.
+Install, `agentctl setup`, `agentctl run` and `agentctl check` have run on one Mac with Docker Sandboxes v0.54.1 (November 2026): the sandbox boundary, the network allowlist and the placeholder token behaved as designed. So were what the token can and cannot do on GitHub and the rulesets (by `agentctl github-check` on a throwaway repository), a push after a 70-minute run, Claude Code and Codex, templates, and runs started by a tool on the Mac. Some parts are not verified yet, among them the token's refresh while the Mac sleeps and `--build-network`. [docs/status.md](docs/status.md) has the details. Treat a control as unproven on your machine until you have run [docs/checklist.md](docs/checklist.md) there.
 
 ## Languages
 

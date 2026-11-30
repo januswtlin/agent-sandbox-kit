@@ -37,11 +37,15 @@ Checklist items run so far: A20, A28; A27 (with `claude.remoteControl` on), A29,
 The token on GitHub:
 
 - Whether the proxy's refresh keeps running while the Mac sleeps (C23's second half): close the lid during `agentctl github-check OWNER/REPO --long`.
-- C17 as it now reads, with the one token: opening a pull request and commenting on one. The runs above were made with the two tokens the kit had then.
+- C17 as it now reads, with the one token: commenting on a pull request. Opening one was seen: a lead in agent-conductor's runs opened pull requests with this token. The `github-check` runs above were made with the two tokens the kit had then.
 
 GitHub rulesets (checklist section D):
 
 - That the `main` ruleset's rule against deleting the default branch works: GitHub refused the deletion before the ruleset was reached (D2). It cannot be tried without changing the default branch; D8 checks the rule is there.
+
+The network:
+
+- `--build-network` (C13): that a registry answers in a run with it and is refused in one without. The list is in the kit; no run with it has been recorded yet.
 
 Harnesses:
 
@@ -91,6 +95,7 @@ The Mac:
 - The suggested rulesets protect only the default branch and tags. The agent can force-push or delete other branches, including a person's pull request branch. [suggestions/github.md](suggestions/github.md) describes a ruleset for this; the kit does not ship it.
 - The Claude Code deny rules are a convenience, not a control. They are easy to get around and the agent can rewrite the settings file inside the VM. Do not count them as a layer. They do not apply to Codex or Ollama.
 - The whole repository directory is visible to the sandbox. Do not keep secrets in it.
+- The sandbox's clone gets the host repository's remotes, apart from local-path ones (Docker's documentation). An SSH origin is copied too, and does not work inside the sandbox, which has no key and no forwarded agent (seen: workers had to fetch over https). The agent fetches and pushes over https.
 - Data the agent sends to an allowed host leaves the Mac: the model providers see what the agent sees.
 - The kit protects one Mac from agents. It does not protect a repository from a person who reviews carelessly.
 - Every run pays for a new VM: `sbx create` takes 6 to 8 s and the kit adds about 3 s.

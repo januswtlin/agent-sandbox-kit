@@ -62,7 +62,7 @@ agentctl setup
 
 ## 現況
 
-安裝、`agentctl setup`、`agentctl run` 與 `agentctl check` 已經在一台裝有 Docker Sandboxes v0.54.1 的 Mac 上執行過（2026 年 11 月）：sandbox 的邊界、網路 allowlist 與 placeholder token 都依設計運作。token 在 GitHub 上能做什麼、ruleset、長時間的執行，以及大部分 harness 的路徑，都還沒驗證。細節在 [docs/status-zh-TW.md](docs/status-zh-TW.md)。在你自己的機器上執行過 [docs/checklist-zh-TW.md](docs/checklist-zh-TW.md) 之前，請把每一項控制都視為在那台機器上未經證實。
+安裝、`agentctl setup`、`agentctl run` 與 `agentctl check` 已經在一台裝有 Docker Sandboxes v0.54.1 的 Mac 上執行過（2026 年 11 月）：sandbox 的邊界、網路 allowlist 與 placeholder token 都依設計運作。token 在 GitHub 上能做與不能做什麼、ruleset（以 `agentctl github-check` 在可丟棄的 repo 上驗證）、70 分鐘後的 push、Claude Code 與 Codex、template，以及由 Mac 上的工具啟動的執行，也都看過可以運作。有些部分還沒驗證，其中包括 Mac 睡眠時 token 的更新，以及 `--build-network`。細節在 [docs/status-zh-TW.md](docs/status-zh-TW.md)。在你自己的機器上執行過 [docs/checklist-zh-TW.md](docs/checklist-zh-TW.md) 之前，請把每一項控制都視為在那台機器上未經證實。
 
 ## 語言
 
