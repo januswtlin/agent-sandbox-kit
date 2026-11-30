@@ -37,11 +37,15 @@
 GitHub 上的 token：
 
 - Mac 睡眠時 proxy 的更新是否繼續運作（C23 的後半）：在 `agentctl github-check OWNER/REPO --long` 等待期間闔上螢幕。
-- 以單一 token 執行現在這個版本的 C17：開啟 pull request 並在上面留言。上面那些執行用的是 kit 當時的兩種 token。
+- 以單一 token 執行現在這個版本的 C17：在 pull request 上留言。開啟 pull request 已經看過：agent-conductor 執行中的 lead 用這個 token 開了 pull request。上面那些 `github-check` 執行用的是 kit 當時的兩種 token。
 
 GitHub ruleset（checklist D 節）：
 
 - `main` ruleset 禁止刪除預設 branch 的規則是否有效：GitHub 在 ruleset 生效之前就自己拒絕了刪除（D2）。不更換預設 branch 就無法實際測試；D8 會確認這條規則存在。
+
+網路：
+
+- `--build-network`（C13）：使用它的執行中 registry 有回應，不使用時被拒絕。清單已在 kit 中；還沒有記錄過使用它的執行。
 
 Harness：
 
@@ -91,6 +95,7 @@ Mac：
 - 建議的 ruleset 只保護預設 branch 和 tag。agent 可以對其他 branch 做 force-push 或刪除，包括別人的 pull request branch。[suggestions/github-zh-TW.md](suggestions/github-zh-TW.md) 描述了一個針對這點的 ruleset；kit 不提供它。
 - Claude Code 的 deny rule 只是方便用的功能，不是控制。它們很容易繞過，而且 agent 可以在 VM 內改寫設定檔。不要把它們算成一層。它們不適用於 Codex 或 Ollama。
 - 整個 repo 目錄對 sandbox 都是可見的。不要在裡面放 secret。
+- sandbox 的 clone 會取得 host repo 的 remote，本地路徑的除外（Docker 的文件）。SSH 的 origin 也會被複製，但在 sandbox 內無法使用，因為裡面沒有 key，也沒有轉送的 agent（已看到：worker 必須改用 https fetch）。agent 以 https fetch 與 push。
 - agent 送到允許主機的資料就離開了 Mac：模型供應商看得到 agent 看到的東西。
 - kit 保護一台 Mac 免於 agent 的傷害。它不保護 repo 免於一個審查草率的人。
 - 每次執行都要付出一台新 VM 的成本：`sbx create` 需要 6 到 8 秒，kit 再加上約 3 秒。
